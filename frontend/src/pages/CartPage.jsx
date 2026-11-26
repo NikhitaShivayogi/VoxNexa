@@ -1,0 +1,259 @@
+import { useRef, useState } from 'react'
+import { ArrowRight, CheckCircle, MapPin, Mic, Minus, Package, Plus, ShoppingBag, Trash2 } from 'lucide-react'
+
+/**
+ * CartPage — Flipkart Style Cart + Checkout
+ * Props: cart, user, onUpdateQty, onRemove, onPlaceOrder, onNavigate, voiceStatus, echoMessage, voiceAddress
+ */
+export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrder, onNavigate, voiceStatus, echoMessage, voiceAddress }) {
+  const [address,  setAddress]  = useState(voiceAddress || '')
+  const [error,    setError]    = useState('')
+  const [loading,  setLoading]  = useState(false)
+  const [ordered,  setOrdered]  = useState(null)
+  const [paymentMethod, setPaymentMethod] = useState('cod')
+  const [reviewing, setReviewing] = useState(false)
+  const addrRef = useRef(null)
+
+  // Auto-fill address from voice
+  if (voiceAddress && voiceAddress !== address) setAddress(voiceAddress)
+
+  const total = cart.reduce((s, i) => s + i.product.price * i.quantity, 0)
+  const count = cart.reduce((s, i) => s + i.quantity, 0)
+
+  async function handleOrder(e) {
+    e.preventDefault()
+    setError('')
+    if (!address.trim() || address.trim().length < 10) {
+      setError('Please enter a complete delivery address.')
+      addrRef.current?.focus()
+      return
+    }
+    setLoading(true)
+    try {
+      setReviewing(true)
+      return
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function confirmOrder() {
+    setError('')
+    setLoading(true)
+    try {
+      const result = await onPlaceOrder(address.trim(), paymentMethod)
+      setOrdered(result)
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  /* ── Order success screen ── */
+  if (ordered) {
+    return (
+      <div className="cart-page-flipkart">
+        <div className="container">
+          <div className="order-success-card">
+            <div className="success-icon-wrapper">
+              <CheckCircle size={64} fill="currentColor" />
+            </div>
+            <h1>Order Placed Successfully!</h1>
+            <p className="order-number">Order ID: {ordered.order_number}</p>
+            <p>Your order has been confirmed and will be delivered soon.</p>
+            <div className="success-actions">
+              <button className="btn-primary" onClick={() => onNavigate('profile')}>
+                <Package size={16} /> View Orders
+              </button>
+              <button className="btn-secondary" onClick={() => onNavigate('home')}>
+                <ShoppingBag size={16} /> Continue Shopping
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div className="cart-page-flipkart">
+      {/* Breadcrumb */}
+      <div className="breadcrumb-bar">
+        <div className="container">
+          <button className="breadcrumb-link" onClick={() => onNavigate('home')}>
+            Home
+          </button>
+          <span>/</span>
+          <span className="breadcrumb-current">Cart</span>
+        </div>
+      </div>
+
+      <div className="container">
+        <div className="cart-page-header">
+          <h1>Shopping Cart</h1>
+          <p>{count} {count === 1 ? 'item' : 'items'} in your cart</p>
+        </div>
+
+        {cart.length === 0 ? (
+          <div className="empty-cart-state">
+            <ShoppingBag size={80} />
+            <h2>Your cart is empty</h2>
+            <p>Add items to your cart to proceed with checkout</p>
+            <button className="btn-primary" onClick={() => onNavigate('home')}>
+              Continue Shopping <ArrowRight size={16} />
+            </button>
+          </div>
+        ) : (
+          <div className="cart-layout">
+            {/* Cart Items */}
+            <section className="cart-items-section">
+              <div className="section-title">Cart Items ({count})</div>
+              {cart.map(({ product, quantity }) => (
+                <div className="cart-item-flipkart" key={product.id}>
+                  <div className="cart-item-image">
+                    <img src={product.image} alt={product.name} />
+                  </div>
+                  <div className="cart-item-details">
+                    <p className="cart-item-brand">{product.brand}</p>
+                    <h3 className="cart-item-name">{product.name}</h3>
+                    <div className="cart-item-price">
+                      <span className="current-price">₹{product.price?.toLocaleString('en-IN')}</span>
+                      {product.original_price && product.original_price > product.price && (
+                        <>
+                          <span className="original-price">₹{product.original_price?.toLocaleString('en-IN')}</span>
+                          <span className="discount">
+                            {Math.round(((product.original_price - product.price) / product.original_price) * 100)}% off
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  <div className="cart-item-actions">
+                    <div className="qty-control">
+                      <button className="qty-btn" onClick={() => onUpdateQty(product.id, -1)} disabled={quantity <= 1}>
+                        <Minus size={14} />
+                      </button>
+                      <span className="qty-value">{quantity}</span>
+                      <button className="qty-btn" onClick={() => onUpdateQty(product.id, 1)}>
+                        <Plus size={14} />
+                      </button>
+                    </div>
+                    <div className="item-subtotal">₹{(product.price * quantity).toLocaleString('en-IN')}</div>
+                    <button className="remove-btn" onClick={() => onRemove(product.id)}>
+                      <Trash2 size={16} /> Remove
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </section>
+
+            {/* Price Details */}
+            <aside className="price-details-sidebar">
+              <div className="price-details-card">
+                <h2>Price Details</h2>
+                <div className="price-row">
+                  <span>Price ({count} {count === 1 ? 'item' : 'items'})</span>
+                  <span>₹{total.toLocaleString('en-IN')}</span>
+                </div>
+                <div className="price-row">
+                  <span>Discount</span>
+                  <span className="discount-text">− ₹0</span>
+                </div>
+                <div className="price-row">
+                  <span>Delivery Charges</span>
+                  <span className="free-text">FREE</span>
+                </div>
+                <div className="price-divider" />
+                <div className="price-total">
+                  <strong>Total Amount</strong>
+                  <strong>₹{total.toLocaleString('en-IN')}</strong>
+                </div>
+                <p className="savings-text">You will save ₹0 on this order</p>
+              </div>
+
+              {/* Voice hint */}
+              {voiceStatus === 'live' && (
+                <div className="voice-hint-bar" aria-live="polite">
+                  <Mic size={14} />
+                  <span>{echoMessage || 'Say your delivery address — Echo will fill it in.'}</span>
+                </div>
+              )}
+
+              {/* Checkout Form */}
+              {!user ? (
+                <div className="checkout-login-card">
+                  <p>Please sign in to place your order.</p>
+                  <button className="btn-primary full" onClick={() => onNavigate('login')}>
+                    Sign in to Checkout <ArrowRight size={16} />
+                  </button>
+                </div>
+              ) : (
+                <form onSubmit={handleOrder} className="checkout-form">
+                  <h2>Delivery Address</h2>
+                  <div className="form-group">
+                    <label htmlFor="delivery-addr">
+                      <MapPin size={14} /> Full Address
+                    </label>
+                    <textarea
+                      id="delivery-addr"
+                      ref={addrRef}
+                      value={address}
+                      onChange={e => setAddress(e.target.value)}
+                      placeholder="House number, street, city, state, postal code"
+                      rows={4}
+                      required
+                      className={voiceAddress ? 'voice-filled' : ''}
+                    />
+                    {voiceAddress && <span className="voice-badge"><Mic size={11} /> Filled by voice</span>}
+                  </div>
+
+                  {error && <p className="form-error" role="alert">{error}</p>}
+
+                  {!reviewing ? (
+                    <>
+                      <div className="payment-options">
+                        <h3>Payment Method</h3>
+                        <label className={paymentMethod === 'cod' ? 'payment-option selected' : 'payment-option'}>
+                          <input type="radio" name="payment" value="cod" checked={paymentMethod === 'cod'} onChange={e => setPaymentMethod(e.target.value)} />
+                          <span><strong>Cash on Delivery</strong><small>Pay when your order arrives</small></span>
+                        </label>
+                      </div>
+                      <button type="submit" className="btn-primary full" disabled={loading}>
+                        {loading ? 'Processing…' : 'Proceed to Checkout'}
+                      </button>
+                    </>
+                  ) : (
+                    <div className="order-review">
+                      <h3><CheckCircle size={17} /> Review Your Order</h3>
+                      <div className="review-item">
+                        <strong>Deliver to:</strong>
+                        <span>{address}</span>
+                      </div>
+                      <div className="review-item">
+                        <strong>Payment:</strong>
+                        <span>Cash on Delivery</span>
+                      </div>
+                      <div className="review-item">
+                        <strong>Total:</strong>
+                        <span>₹{total.toLocaleString('en-IN')}</span>
+                      </div>
+                      <button type="button" className="btn-primary full" onClick={confirmOrder} disabled={loading}>
+                        {loading ? 'Placing Order…' : `Place Order — ₹${total.toLocaleString('en-IN')}`}
+                      </button>
+                      <button type="button" className="btn-secondary full" onClick={() => setReviewing(false)} disabled={loading}>
+                        Edit Details
+                      </button>
+                    </div>
+                  )}
+                </form>
+              )}
+            </aside>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
