@@ -19,6 +19,8 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
 
   const total = cart.reduce((s, i) => s + i.product.price * i.quantity, 0)
   const count = cart.reduce((s, i) => s + i.quantity, 0)
+  const subtotal = cart.reduce((s, i) => s + (i.product.original_price || i.product.price) * i.quantity, 0)
+  const discount = subtotal - total
 
   async function handleOrder(e) {
     e.preventDefault()
@@ -156,11 +158,11 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                 <h2>Price Details</h2>
                 <div className="price-row">
                   <span>Price ({count} {count === 1 ? 'item' : 'items'})</span>
-                  <span>₹{total.toLocaleString('en-IN')}</span>
+                  <span>₹{subtotal.toLocaleString('en-IN')}</span>
                 </div>
                 <div className="price-row">
                   <span>Discount</span>
-                  <span className="discount-text">− ₹0</span>
+                  <span className="discount-text">− ₹{discount.toLocaleString('en-IN')}</span>
                 </div>
                 <div className="price-row">
                   <span>Delivery Charges</span>
@@ -171,7 +173,7 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                   <strong>Total Amount</strong>
                   <strong>₹{total.toLocaleString('en-IN')}</strong>
                 </div>
-                <p className="savings-text">You will save ₹0 on this order</p>
+                <p className="savings-text">You will save ₹{discount.toLocaleString('en-IN')} on this order</p>
               </div>
 
               {/* Voice hint */}
