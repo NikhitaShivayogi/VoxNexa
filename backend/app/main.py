@@ -310,14 +310,23 @@ def _clean_search_query(text: str) -> str:
     if not text:
         return ""
     s = text.lower().strip()
+    # Remove common prefixes and conversational phrases
+    # First, handle "i want [optional:to] [optional:action word]" patterns
+    # Try matching with specific action words first
+    s = re.sub(r"^i\s+want\s+to\s+(?:search\s+for|shop\s+for|shop|buy|find|look\s+for|see|get|shopper)\s+", "", s)
+    if s == text.lower().strip():  # If no match, try without "to"
+        s = re.sub(r"^i\s+want\s+(?:search\s+for|shop\s+for|shop|buy|find|look\s+for|see|get)\s+", "", s)
+    if s == text.lower().strip():  # If still no match, just remove "i want"
+        s = re.sub(r"^i\s+want\s+", "", s)
+    # Then handle other common patterns
     s = re.sub(
-        r"^(?:i\s+want\s+to\s+(?:search\s+for|shop\s+for|shop|buy|find|look\s+for|see|get)|"
-        r"search\s+for|look\s+for|show\s+me|find\s+me|can\s+you\s+find|can\s+you\s+show\s+me|"
+        r"^(?:search\s+for|look\s+for|show\s+me|find\s+me|can\s+you\s+find|can\s+you\s+show\s+me|"
         r"please\s+show\s+me|please\s+search\s+for|i\s+need|i\s+am\s+looking\s+for|"
         r"do\s+you\s+have|i\s+would\s+like\s+to\s+(?:buy|find|see)|show\s+all|show)\s+(?:a\s+|an\s+|the\s+|some\s+)?",
         "",
         s,
     )
+    # Remove trailing common words
     s = re.sub(r"\s*(?:please|products?|items?|options?|for\s+me)$", "", s)
     return s.strip() or text.strip()
 
@@ -336,7 +345,7 @@ async def _search_products(q: str = "", category: str | None = None, min_price: 
     price_filter = {"$gte": min_price}
     if max_price is not None:
         price_filter["$lte"] = max_price
-    filters: dict[str, object] = {"price": price_filter}
+    filters: dict[str, object] = {"price": price_filter, "stock": {"$gt": 0}}
     if rating_filter:
         filters.update(rating_filter)
     if category and category != "All":
