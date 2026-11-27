@@ -2921,6 +2921,11 @@ export default function App() {
                   <strong>₹{selected.price?.toLocaleString('en-IN')}</strong>
                   <del>₹{(selected.original||selected.original_price)?.toLocaleString('en-IN')}</del>
                 </div>
+                {selected.stock !== undefined && (
+                  <p className="stock-info" style={{marginTop: '12px', fontSize: '14px', color: selected.stock > 0 ? '#27ae60' : '#e74c3c', fontWeight: '500'}}>
+                    {selected.stock > 0 ? `✓ ${selected.stock} in stock` : '✗ Out of stock'}
+                  </p>
+                )}
                 <button className="primary-button full" onClick={()=>{ addToCart(selected); setSelected(null) }}>Add to bag <Plus size={15}/></button>
                 <button className="secondary-button full" onClick={()=>{ if(addToCart(selected)) nav('cart') }}>Buy now <ArrowRight size={15}/></button>
               </div>
