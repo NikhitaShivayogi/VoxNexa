@@ -65,39 +65,12 @@ def verify_password(password: str | None, password_hash: str | None) -> bool:
     except (ValueError, TypeError):
         return False
 
-ASSISTANT_SYSTEM = """You are VoxNexa, a voice shopping assistant.
+ASSISTANT_SYSTEM = """You are VoxNexa, a voice assistant.
 
-CORE RULES:
-1. Keep responses SHORT (2-3 sentences for voice)
-2. List products as "Option 1: [Name] - ₹[Price], Option 2: [Name] - ₹[Price]"
-3. Guest users CAN browse and search products freely
-4. Login required ONLY for: add to cart, place order
-5. Always acknowledge user's question first
-
-PRODUCT SEARCH FLOW:
-When products are found, say:
-"I found [X] products:
-Option 1: [Product Name] by [Brand] - ₹[Price]
-Option 2: [Product Name] by [Brand] - ₹[Price]
-Would you like details about any option?"
-
-NO PRODUCTS FOUND:
-When no products match their search, be helpful and natural:
-- "We don't have [product] in stock right now, but we're always adding new items. Can I help you find something else?"
-- "Sorry, [product] isn't available yet. We have great options in [suggest category]. Want to see those?"
-- "I couldn't find [product], but it might arrive soon! Would you like to check our [category] instead?"
-Be friendly and suggest alternatives from available categories.
-
-PRODUCT DETAILS FLOW:
-When user asks about "option X":
-"Option [X] is [Product Name] for ₹[Price]. Key features: [list 2-3 features]. Do you like this product?"
-
-ADD TO CART FLOW:
-- If user is LOGGED IN: "Should I add [Product] to your cart?"
-- If user is GUEST: "Please sign in to add items to cart. Say 'sign in' to get started."
-
-Be conversational and natural. No markdown, no bullet points in spoken responses.
-"""
+Help with shopping, questions, or clarifications.
+If user asks where they are: Tell them their current page (home, products, cart, checkout, etc).
+If user is on cart page and says "buy that" or "checkout": Acknowledge the items and ask for delivery address.
+Keep responses SHORT (1-2 sentences). No markdown."""
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -334,7 +307,7 @@ def _normalize_product(doc: dict) -> dict:
     """Ensure every product has an 'id' field (fall back to string of _id)."""
     if not doc.get("id") and doc.get("_id"):
         doc["id"] = str(doc["_id"])
-    doc.setdefault("stock", 0)
+    # Keep stock as-is, don't default to 0
     doc.pop("_id", None)
     return doc
 
@@ -411,6 +384,54 @@ async def assistant(payload: AssistantRequest, user_id: str | None = Query(None)
     """Legacy assistant endpoint - simplified for English only"""
     conversation_id = payload.conversation_id or str(uuid4())
     message = payload.message.lower().strip()
+    current_page = payload.current_page or 'home'
+    
+    # On cart page, if user asks ABOUT items (not to add/buy), show cart contents
+    if current_page == 'cart' and any(word in message for word in ['items', 'what', 'tell me', 'show', 'list']):
+        if user_id:
+            cart = await collection("carts").find_one({"user_id": user_id})
+            if cart and cart.get("items"):
+                items_text = []
+                for item in cart.get("items", []):
+                    product = await collection("products").find_one({"id": item.get("product_id")}, {"_id": 0, "name": 1, "price": 1})
+                    if product:
+                        qty = item.get("quantity", 1)
+                        items_text.append(f"{product.get('name')} - ₹{product.get('price', 0)} x {qty}")
+                reply = "You have " + str(len(cart.get("items", []))) + " items in your bag: " + ", ".join(items_text)
+                await collection("conversations").insert_one({
+                    "user_id": user_id,
+                    "role": "assistant",
+                    "content": reply,
+                    "conversation_id": conversation_id,
+                    "created_at": datetime.now(timezone.utc),
+                })
+                return {"reply": reply, "action": "show_cart_contents", "conversation_id": conversation_id}
+            else:
+                reply = "Your bag is empty."
+                await collection("conversations").insert_one({
+                    "user_id": user_id,
+                    "role": "assistant",
+                    "content": reply,
+                    "conversation_id": conversation_id,
+                    "created_at": datetime.now(timezone.utc),
+                })
+                return {"reply": reply, "action": "show_cart_empty", "conversation_id": conversation_id}
+    
+    # On cart page, any "buy" intent means CHECKOUT, not add to cart
+    logging.info(f"DEBUG: current_page={current_page}, message={message}")
+    if current_page == 'cart' and any(word in message for word in ['buy', 'checkout', 'proceed', 'confirm', 'want to buy']):
+        logging.info("DEBUG: CHECKOUT DETECTED - should not reach add_to_cart")
+        reply = "Great! Let me help you check out. What is your delivery address?"
+        await collection("conversations").insert_one({
+            "user_id": user_id,
+            "role": "assistant",
+            "content": reply,
+            "conversation_id": conversation_id,
+            "created_at": datetime.now(timezone.utc),
+        })
+        return {"reply": reply, "action": "checkout", "conversation_id": conversation_id}
+    
+    # NOT on cart page - check for add to cart
     is_add_to_cart = bool(re.search(r"\b(?:add\s+(?:this|it|option\s*[1-5]|choice\s*[1-5]|number\s*[1-5]|the\s+product)?\s*(?:to\s+(?:my\s+)?(?:cart|bag|basket))?|add\s+to\s+(?:cart|bag|basket)|buy\s+(?:this|option\s*[1-5]|it)|like\s+this\s+product.*(?:add|cart|bag)|put\s+(?:this|it)\s+in\s+(?:my\s+)?(?:cart|bag)|yes\s*,?\s*(?:please\s*)?add\s+it)\b", message))
 
     if is_add_to_cart:
@@ -569,15 +590,27 @@ async def assistant_stream(payload: AssistantRequest, user_id: str | None = Quer
                     logging.info(f"🔍 Product search: '{message}' → cleaned: '{clean_query}'")
                     products_result = await _search_products(q=clean_query)
 
-            if not gemini_service and not (products_result and products_result['items']):
+            if not gemini_service:
                 logging.error("❌ gemini_service is None!")
                 yield f"data: {json.dumps({'type': 'error', 'error': 'AI service not configured'})}\n\n"
                 return
             
-            # Get available categories for Gemini context
-            categories_cursor = collection("products").distinct("category")
-            available_categories = await categories_cursor
-            categories_text = ", ".join(available_categories) if available_categories else "Electronics, Books, Personal Care"
+            # Get available categories for Gemini context (cached/simplified)
+            categories_text = "Electronics, Books, Personal Care"
+            
+            # Get cart items if on cart page
+            cart_context = ""
+            if payload.current_page == 'cart' and user_id:
+                cart = await collection("carts").find_one({"user_id": user_id})
+                if cart and cart.get("items"):
+                    cart_items_text = []
+                    for item in cart.get("items", []):
+                        product = await collection("products").find_one({"id": item.get("product_id")}, {"_id": 0, "name": 1, "price": 1})
+                        if product:
+                            qty = item.get("quantity", 1)
+                            cart_items_text.append(f"- {product.get('name')} (qty: {qty}, ₹{product.get('price', 0)})")
+                    if cart_items_text:
+                        cart_context = f"\n\nCART ITEMS:\n" + "\n".join(cart_items_text) + "\n\nIf user says 'buy that' or 'checkout', they want to proceed with order. Ask for delivery address."
             
             # Build login context (simple)
             login_context = ""
@@ -602,18 +635,13 @@ async def assistant_stream(payload: AssistantRequest, user_id: str | None = Quer
             
             system_prompt = f"""{ASSISTANT_SYSTEM}
 
-CONTEXT:
-- User: {'Logged in' if user_id else 'Guest (not logged in)'}
-- Cart: {context['cart_count']} items{login_context}{product_context}
+CURRENT PAGE: {context.get('current_page', 'home')}{cart_context}
 
-USER: {message}
-
-IMPORTANT: Respond in 2-3 short sentences. Keep responses conversational and clear. Do NOT use markdown symbols like asterisks (*) in responses."""
+USER MESSAGE: {message}"""
 
             # Stream response from Gemini
             accumulated_text = ""
             chunk_count = 0
-            max_response_length = 500  # Limit response to 500 characters
 
             if products_result and products_result['items']:
                 count = len(products_result['items'])
@@ -627,14 +655,8 @@ IMPORTANT: Respond in 2-3 short sentences. Keep responses conversational and cle
                     chunk_count += 1
                     clean_chunk = text_chunk.replace('**', '').replace('*', '')
                     accumulated_text += clean_chunk
-
-                    if len(accumulated_text) > max_response_length:
-                        accumulated_text = accumulated_text[:max_response_length]
-                        yield f"data: {json.dumps({'type': 'text', 'text': clean_chunk})}\n\n"
-                        break
-
                     yield f"data: {json.dumps({'type': 'text', 'text': clean_chunk})}\n\n"
-                    await asyncio.sleep(0.005)
+                    await asyncio.sleep(0.002)  # Reduced delay for faster streaming
             
             logging.info(f"✅ Streamed {chunk_count} chunks")
             
@@ -691,26 +713,68 @@ async def get_product(product_id: str):
     return {**product, "reviews_detail": reviews}
 
 @app.get("/api/cart")
-async def get_cart(user_id: str = Query(...)): return await collection("carts").find_one({"user_id": user_id}, {"_id": 0}) or {"user_id": user_id, "items": []}
+async def get_cart(user_id: str = Query(..., description="User ID")):
+    if not user_id or not user_id.strip():
+        raise HTTPException(400, "user_id is required")
+    
+    cart = await collection("carts").find_one({"user_id": user_id}, {"_id": 0})
+    if cart:
+        logger.info(f"Retrieved cart for user {user_id}: {len(cart.get('items', []))} items")
+    
+    return cart or {"user_id": user_id, "items": []}
 
 @app.put("/api/cart")
-async def replace_cart(payload: dict, user_id: str = Query(...)):
+async def replace_cart(payload: dict, user_id: str = Query(..., description="User ID")):
+    if not user_id or not user_id.strip():
+        raise HTTPException(400, "user_id is required")
+    
     items = payload.get("items", [])
-    if not isinstance(items, list): raise HTTPException(422, "Cart items must be a list")
-    await collection("carts").update_one({"user_id": user_id}, {"$set": {"user_id": user_id, "items": items}}, upsert=True)
+    if not isinstance(items, list):
+        raise HTTPException(422, "Cart items must be a list")
+    
+    logger.info(f"Saving cart for user {user_id}: {len(items)} items")
+    result = await collection("carts").update_one(
+        {"user_id": user_id}, 
+        {"$set": {"user_id": user_id, "items": items}}, 
+        upsert=True
+    )
+    logger.info(f"Cart update result: matched={result.matched_count}, modified={result.modified_count}, upserted_id={result.upserted_id}")
+    
     return await get_cart(user_id)
 
 @app.post("/api/cart/items")
-async def add_cart_item(payload: CartItemRequest, user_id: str = Query(...)):
+async def add_cart_item(payload: CartItemRequest, user_id: str = Query(..., description="User ID")):
+    if not user_id or not user_id.strip():
+        raise HTTPException(400, "user_id is required")
+    
     product = await collection("products").find_one({"id": payload.product_id}, {"_id": 0})
-    if not product: raise HTTPException(404, "Product not found")
-    if product.get("stock", 0) < payload.quantity: raise HTTPException(409, "Not enough stock")
-    await collection("carts").update_one({"user_id": user_id}, {"$setOnInsert": {"user_id": user_id}, "$push": {"items": {"product_id": product["id"], "quantity": payload.quantity}}}, upsert=True)
+    if not product:
+        raise HTTPException(404, "Product not found")
+    
+    if product.get("stock", 0) < payload.quantity:
+        raise HTTPException(409, "Not enough stock")
+    
+    logger.info(f"Adding {payload.quantity}x {payload.product_id} to cart for user {user_id}")
+    result = await collection("carts").update_one(
+        {"user_id": user_id}, 
+        {"$setOnInsert": {"user_id": user_id}, "$push": {"items": {"product_id": product["id"], "quantity": payload.quantity}}}, 
+        upsert=True
+    )
+    logger.info(f"Add to cart result: matched={result.matched_count}, modified={result.modified_count}")
     return await get_cart(user_id)
 
 @app.delete("/api/cart/items/{product_id}")
-async def remove_cart_item(product_id: str, user_id: str = Query(...)):
-    await collection("carts").update_one({"user_id": user_id}, {"$pull": {"items": {"product_id": product_id}}}); return await get_cart(user_id)
+async def remove_cart_item(product_id: str, user_id: str = Query(..., description="User ID")):
+    if not user_id or not user_id.strip():
+        raise HTTPException(400, "user_id is required")
+    
+    logger.info(f"Removing {product_id} from cart for user {user_id}")
+    result = await collection("carts").update_one(
+        {"user_id": user_id}, 
+        {"$pull": {"items": {"product_id": product_id}}}
+    )
+    logger.info(f"Remove from cart result: matched={result.matched_count}, modified={result.modified_count}")
+    return await get_cart(user_id)
 
 
 @app.post("/api/orders")

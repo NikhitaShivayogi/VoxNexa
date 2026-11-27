@@ -321,20 +321,73 @@ export default function App() {
     return () => { active = false }
   },[])
 
-  /* load cart + orders on login */
+  /* load cart + orders on login or when user changes */
   useEffect(()=>{
-    if(!user||!products.length) return
+    if(!user) return
     const token = window.sessionStorage.getItem('voxnexa-token')
     const h = { Authorization:`Bearer ${token}` }
     setOrdersLoading(true)
+    
+    // Load cart (don't require products to be loaded first - we'll filter later)
     Promise.all([
-      fetch(`${API}/api/cart?user_id=${encodeURIComponent(user.id)}`,   {headers:h}).then(r=>r.json()),
-      fetch(`${API}/api/orders?user_id=${encodeURIComponent(user.id)}`, {headers:h}).then(r=>r.json()),
+      fetch(`${API}/api/cart?user_id=${encodeURIComponent(user.id)}`,   {headers:h})
+        .then(r => {
+          if (!r.ok) throw new Error(`Cart fetch failed: ${r.status}`)
+          return r.json()
+        })
+        .catch(err => {
+          console.error('Failed to load cart:', err)
+          return { user_id: user.id, items: [] }
+        }),
+      fetch(`${API}/api/orders?user_id=${encodeURIComponent(user.id)}`, {headers:h})
+        .then(r => {
+          if (!r.ok) throw new Error(`Orders fetch failed: ${r.status}`)
+          return r.json()
+        })
+        .catch(err => {
+          console.error('Failed to load orders:', err)
+          return { items: [] }
+        }),
     ]).then(([cd,od])=>{
-      setCart((cd.items||[]).map(i=>({product:products.find(p=>p.id===i.product_id),quantity:i.quantity})).filter(i=>i.product))
+      // Map cart items - if products not loaded yet, we'll enrich them later
+      const cartItems = (cd.items || []).map(i => {
+        const foundProduct = products.length > 0 ? products.find(p => p.id === i.product_id) : null
+        // If products are loaded and we found it, return with product data
+        // Otherwise return with product_id only (will be enriched when products load)
+        if (foundProduct) {
+          return {product: foundProduct, quantity: i.quantity}
+        }
+        // Store the raw item for later enrichment
+        return {product_id: i.product_id, quantity: i.quantity, _raw: true}
+      })
+      console.log('📦 Loaded cart:', cartItems)
+      setCart(cartItems)
       setOrders(od.items||[])
-    }).catch(()=>setOrders([])).finally(()=>setOrdersLoading(false))
-  },[products,user])
+    }).finally(()=>setOrdersLoading(false))
+  },[user]) // Only depend on user, not products
+
+  /* reload cart when products load (to find product details for existing cart items) */
+  useEffect(() => {
+    if (!user || !products.length) return
+    
+    // If cart has raw items (product_id only), enrich them with product data
+    const needsEnrichment = cart.some(i => i._raw)
+    if (!needsEnrichment) return
+    
+    console.log('🔄 Enriching cart items with product data...')
+    setCart(currentCart => 
+      currentCart.map(i => {
+        // If already enriched, keep it
+        if (!i._raw) return i
+        
+        // Try to find product data
+        const foundProduct = products.find(p => p.id === i.product_id)
+        if (!foundProduct) return null // Filter out if product not found
+        
+        return {product: foundProduct, quantity: i.quantity}
+      }).filter(Boolean)
+    )
+  }, [products, user])
 
   /* auto-start voice on first load */
   useEffect(()=>{
@@ -380,7 +433,7 @@ export default function App() {
     }),
     [activeCategory,products,query]
   )
-  const cartTotal = cart.reduce((s,i)=>s+i.product.price*i.quantity,0)
+  const cartTotal = cart.reduce((s,i)=>s+(i.product?.price||0)*i.quantity,0)
   const cartCount = cart.reduce((s,i)=>s+i.quantity,0)
 
   /* ── helpers ── */
@@ -601,13 +654,33 @@ export default function App() {
 
 
   async function syncCart(next) {
-    if(!userRef.current) return
+    if(!userRef.current) return false
     const token = window.sessionStorage.getItem('voxnexa-token')
-    await fetch(`${API}/api/cart?user_id=${encodeURIComponent(userRef.current.id)}`,{
-      method:'PUT',
-      headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},
-      body:JSON.stringify({items:next.map(i=>({product_id:i.product.id,quantity:i.quantity}))}),
-    }).catch(()=>{})
+    
+    try {
+      // Filter to only items with product data, map to product_id/quantity format
+      const itemsToSync = next
+        .filter(i => i.product && i.product.id)
+        .map(i=>({product_id:i.product.id,quantity:i.quantity}))
+      
+      const response = await fetch(`${API}/api/cart?user_id=${encodeURIComponent(userRef.current.id)}`,{
+        method:'PUT',
+        headers:{'Content-Type':'application/json',Authorization:`Bearer ${token}`},
+        body:JSON.stringify({items:itemsToSync}),
+      })
+      
+      if (!response.ok) {
+        console.error(`Failed to sync cart: HTTP ${response.status}`)
+        return false
+      }
+      
+      const data = await response.json()
+      console.log('✅ Cart synced:', data)
+      return true
+    } catch (err) {
+      console.error('❌ Error syncing cart:', err)
+      return false
+    }
   }
 
   function promptGuestSignIn(message) {
@@ -630,11 +703,20 @@ export default function App() {
       promptGuestSignIn("You're browsing as a guest. Please sign in to buy this product. I'll take you to sign in now.")
       return false
     }
+    
     setCart(items=>{
       const next = items.some(i=>i.product.id===product.id)
         ? items.map(i=>i.product.id===product.id?{...i,quantity:i.quantity+1}:i)
         : [...items,{product,quantity:1}]
-      syncCart(next); return next
+      
+      // Sync to server and show feedback
+      syncCart(next).then(success => {
+        if (!success) {
+          showToast('Warning', 'Failed to save cart to server', 'Retry', () => syncCart(next))
+        }
+      })
+      
+      return next
     })
     setActiveProduct(product)
     // Close the product modal after adding to cart
@@ -647,10 +729,18 @@ export default function App() {
   }
 
   function updateQuantity(id,amt) {
-    setCart(items=>{ const next=items.map(i=>i.product.id===id?{...i,quantity:Math.max(1,i.quantity+amt)}:i); syncCart(next); return next })
+    setCart(items=>{ 
+      const next=items.map(i=>(i.product?.id===id||i.product_id===id)?{...i,quantity:Math.max(1,i.quantity+amt)}:i)
+      syncCart(next)
+      return next 
+    })
   }
   function removeFromCart(id) {
-    setCart(items=>{ const next=items.filter(i=>i.product.id!==id); syncCart(next); return next })
+    setCart(items=>{ 
+      const next=items.filter(i=>(i.product?.id!==id&&i.product_id!==id))
+      syncCart(next)
+      return next 
+    })
   }
   function toggleWishlist(id) {
     setWishlist(items=>items.includes(id)?items.filter(i=>i!==id):[...items,id])

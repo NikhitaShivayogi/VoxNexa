@@ -229,6 +229,17 @@ export default function ProductsPage({ products, query, onQueryChange, activeCat
                       )}
                     </div>
 
+                    {/* Stock Display */}
+                    {product.stock !== undefined && (
+                      <div className="product-stock-display">
+                        {product.stock > 0 ? (
+                          <span className="in-stock">✓ {product.stock} in stock</span>
+                        ) : (
+                          <span className="out-of-stock">✗ Out of stock</span>
+                        )}
+                      </div>
+                    )}
+
                     {/* Add to Cart Button */}
                     <button 
                       className="add-to-cart-btn"
