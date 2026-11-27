@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react'
 import { ArrowRight, CheckCircle, MapPin, Mic, Minus, Package, Plus, ShoppingBag, Trash2 } from 'lucide-react'
+import '../CartPage.css'
 
 /**
  * CartPage — Flipkart Style Cart + Checkout
@@ -12,14 +13,15 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
   const [ordered,  setOrdered]  = useState(null)
   const [paymentMethod, setPaymentMethod] = useState('cod')
   const [reviewing, setReviewing] = useState(false)
+  const [checkoutStep, setCheckoutStep] = useState('form')  // 'form', 'gps_permission', 'payment', 'review'
   const addrRef = useRef(null)
 
   // Auto-fill address from voice
   if (voiceAddress && voiceAddress !== address) setAddress(voiceAddress)
 
-  const total = cart.reduce((s, i) => s + i.product.price * i.quantity, 0)
+  const total = cart.reduce((s, i) => s + ((i.product?.price) || 0) * i.quantity, 0)
   const count = cart.reduce((s, i) => s + i.quantity, 0)
-  const subtotal = cart.reduce((s, i) => s + (i.product.original_price || i.product.price) * i.quantity, 0)
+  const subtotal = cart.reduce((s, i) => s + ((i.product?.original_price || i.product?.price) || 0) * i.quantity, 0)
   const discount = subtotal - total
 
   async function handleOrder(e) {
@@ -114,6 +116,7 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
             <section className="cart-items-section">
               <div className="section-title">Cart Items ({count})</div>
               {cart.map(({ product, quantity }) => (
+                product ? (
                 <div className="cart-item-flipkart" key={product.id}>
                   <div className="cart-item-image">
                     <img src={product.image} alt={product.name} />
@@ -149,6 +152,11 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                     </button>
                   </div>
                 </div>
+                ) : (
+                  <div className="cart-item-flipkart" key={`empty-${Math.random()}`}>
+                    <p>Loading product details...</p>
+                  </div>
+                )
               ))}
             </section>
 
@@ -194,7 +202,56 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                 </div>
               ) : (
                 <form onSubmit={handleOrder} className="checkout-form">
-                  <h2>Delivery Address</h2>
+                  <h2>Delivery Details</h2>
+                  
+                  {/* GPS Permission Step */}
+                  <div className="form-group">
+                    <label>
+                      <MapPin size={14} /> Location Permission
+                    </label>
+                    <p style={{fontSize: '12px', color: 'var(--text-secondary)', margin: '0 0 8px 0'}}>
+                      We can use your GPS location as delivery address for faster checkout.
+                    </p>
+                    <div style={{display: 'flex', gap: '8px'}}>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={async () => {
+                          if (!navigator.geolocation) {
+                            setError('GPS not supported on this device')
+                            return
+                          }
+                          setLoading(true)
+                          navigator.geolocation.getCurrentPosition(
+                            (position) => {
+                              const { latitude, longitude } = position.coords
+                              setAddress(`Location: ${latitude.toFixed(4)}, ${longitude.toFixed(4)}`)
+                              setLoading(false)
+                              setCheckoutStep('payment')
+                            },
+                            () => {
+                              setLoading(false)
+                              setError('Could not access your location. Please enter address manually.')
+                            }
+                          )
+                        }}
+                        disabled={loading}
+                        style={{flex: 1}}
+                      >
+                        {loading ? 'Getting location...' : 'Use GPS'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => setCheckoutStep('form')}
+                        style={{flex: 1}}
+                      >
+                        Enter Manually
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Address Input */}
                   <div className="form-group">
                     <label htmlFor="delivery-addr">
                       <MapPin size={14} /> Full Address
@@ -222,9 +279,17 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                           <input type="radio" name="payment" value="cod" checked={paymentMethod === 'cod'} onChange={e => setPaymentMethod(e.target.value)} />
                           <span><strong>Cash on Delivery</strong><small>Pay when your order arrives</small></span>
                         </label>
+                        <label className={paymentMethod === 'upi' ? 'payment-option selected' : 'payment-option'}>
+                          <input type="radio" name="payment" value="upi" checked={paymentMethod === 'upi'} onChange={e => setPaymentMethod(e.target.value)} />
+                          <span><strong>UPI</strong><small>Pay instantly via UPI</small></span>
+                        </label>
+                        <label className={paymentMethod === 'card' ? 'payment-option selected' : 'payment-option'}>
+                          <input type="radio" name="payment" value="card" checked={paymentMethod === 'card'} onChange={e => setPaymentMethod(e.target.value)} />
+                          <span><strong>Credit/Debit Card</strong><small>Secure payment</small></span>
+                        </label>
                       </div>
                       <button type="submit" className="btn-primary full" disabled={loading}>
-                        {loading ? 'Processing…' : 'Proceed to Checkout'}
+                        {loading ? 'Processing…' : 'Review Order'}
                       </button>
                     </>
                   ) : (
@@ -236,7 +301,7 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                       </div>
                       <div className="review-item">
                         <strong>Payment:</strong>
-                        <span>Cash on Delivery</span>
+                        <span>{paymentMethod === 'cod' ? 'Cash on Delivery' : paymentMethod === 'upi' ? 'UPI' : 'Card'}</span>
                       </div>
                       <div className="review-item">
                         <strong>Total:</strong>

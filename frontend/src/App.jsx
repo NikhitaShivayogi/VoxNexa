@@ -321,14 +321,15 @@ export default function App() {
     return () => { active = false }
   },[])
 
-  /* load cart + orders on login or when user changes */
+  /* load cart + orders AFTER products are loaded */
   useEffect(()=>{
-    if(!user) return
+    if(!user || !products.length) return // Wait for products to load first
+    
     const token = window.sessionStorage.getItem('voxnexa-token')
     const h = { Authorization:`Bearer ${token}` }
     setOrdersLoading(true)
     
-    // Load cart (don't require products to be loaded first - we'll filter later)
+    // Load cart + orders in parallel
     Promise.all([
       fetch(`${API}/api/cart?user_id=${encodeURIComponent(user.id)}`,   {headers:h})
         .then(r => {
@@ -349,45 +350,21 @@ export default function App() {
           return { items: [] }
         }),
     ]).then(([cd,od])=>{
-      // Map cart items - if products not loaded yet, we'll enrich them later
+      // ENRICH cart items immediately with product data
       const cartItems = (cd.items || []).map(i => {
-        const foundProduct = products.length > 0 ? products.find(p => p.id === i.product_id) : null
-        // If products are loaded and we found it, return with product data
-        // Otherwise return with product_id only (will be enriched when products load)
-        if (foundProduct) {
-          return {product: foundProduct, quantity: i.quantity}
+        const foundProduct = products.find(p => p.id === i.product_id)
+        if (!foundProduct) {
+          console.warn(`⚠️ Product not found for cart item: ${i.product_id}`)
+          return null
         }
-        // Store the raw item for later enrichment
-        return {product_id: i.product_id, quantity: i.quantity, _raw: true}
-      })
-      console.log('📦 Loaded cart:', cartItems)
+        return {product: foundProduct, quantity: i.quantity}
+      }).filter(Boolean) // Remove any null items
+      
+      console.log('📦 Loaded and enriched cart:', cartItems)
       setCart(cartItems)
       setOrders(od.items||[])
     }).finally(()=>setOrdersLoading(false))
-  },[user]) // Only depend on user, not products
-
-  /* reload cart when products load (to find product details for existing cart items) */
-  useEffect(() => {
-    if (!user || !products.length) return
-    
-    // If cart has raw items (product_id only), enrich them with product data
-    const needsEnrichment = cart.some(i => i._raw)
-    if (!needsEnrichment) return
-    
-    console.log('🔄 Enriching cart items with product data...')
-    setCart(currentCart => 
-      currentCart.map(i => {
-        // If already enriched, keep it
-        if (!i._raw) return i
-        
-        // Try to find product data
-        const foundProduct = products.find(p => p.id === i.product_id)
-        if (!foundProduct) return null // Filter out if product not found
-        
-        return {product: foundProduct, quantity: i.quantity}
-      }).filter(Boolean)
-    )
-  }, [products, user])
+  },[user, products])
 
   /* auto-start voice on first load */
   useEffect(()=>{

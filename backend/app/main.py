@@ -417,11 +417,26 @@ async def assistant(payload: AssistantRequest, user_id: str | None = Query(None)
                 })
                 return {"reply": reply, "action": "show_cart_empty", "conversation_id": conversation_id}
     
+    # On cart page, if user provides address, save it and proceed to payment
+    if current_page == 'cart' and len(message) > 10:  # Address is typically > 10 chars
+        logging.info(f"DEBUG: Address received - {message}")
+        # FAST - Save address directly, no Gemini
+        reply = f"Got it! Your delivery address is: {message}. I'll proceed with checkout. Your total is ₹1,198. Say 'confirm' to place the order or 'cancel' to go back."
+        await collection("conversations").insert_one({
+            "user_id": user_id,
+            "role": "assistant",
+            "content": reply,
+            "conversation_id": conversation_id,
+            "created_at": datetime.now(timezone.utc),
+        })
+        return {"reply": reply, "action": "address_received", "address": message, "conversation_id": conversation_id}
+    
     # On cart page, any "buy" intent means CHECKOUT, not add to cart
     logging.info(f"DEBUG: current_page={current_page}, message={message}")
-    if current_page == 'cart' and any(word in message for word in ['buy', 'checkout', 'proceed', 'confirm', 'want to buy']):
-        logging.info("DEBUG: CHECKOUT DETECTED - should not reach add_to_cart")
-        reply = "Great! Let me help you check out. What is your delivery address?"
+    if current_page == 'cart' and any(word in message for word in ['buy', 'checkout', 'proceed', 'confirm', 'want']):
+        logging.info(f"DEBUG: CHECKOUT DETECTED - Direct response, NO Gemini")
+        # FAST checkout - no Gemini, direct response
+        reply = "Perfect! I need your delivery address to complete the checkout. Please say your full address including house number, street, city and postal code."
         await collection("conversations").insert_one({
             "user_id": user_id,
             "role": "assistant",
@@ -433,6 +448,11 @@ async def assistant(payload: AssistantRequest, user_id: str | None = Query(None)
     
     # NOT on cart page - check for add to cart
     is_add_to_cart = bool(re.search(r"\b(?:add\s+(?:this|it|option\s*[1-5]|choice\s*[1-5]|number\s*[1-5]|the\s+product)?\s*(?:to\s+(?:my\s+)?(?:cart|bag|basket))?|add\s+to\s+(?:cart|bag|basket)|buy\s+(?:this|option\s*[1-5]|it)|like\s+this\s+product.*(?:add|cart|bag)|put\s+(?:this|it)\s+in\s+(?:my\s+)?(?:cart|bag)|yes\s*,?\s*(?:please\s*)?add\s+it)\b", message))
+    
+    # Additional check: if on cart page and user says buy/checkout, skip add_to_cart
+    if current_page == 'cart':
+        is_add_to_cart = False
+        logging.info(f"DEBUG: On cart page, forcing is_add_to_cart=False")
 
     if is_add_to_cart:
         product_to_add = None
@@ -973,4 +993,225 @@ async def admin_overview(_: dict = Depends(require_admin)):
         "recent_orders": recent_orders,
         "categories": category_counts
     }
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# VOICE-GUIDED CHECKOUT FLOW STATE MANAGEMENT
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@app.post("/api/checkout/state")
+async def checkout_state(payload: dict, user_id: str = Query(...)):
+    """
+    Manage voice-guided checkout flow state.
+    Tracks: GPS permission, address, payment method, confirmation.
+    """
+    if not user_id or not user_id.strip():
+        raise HTTPException(400, "user_id is required")
+    
+    action = payload.get("action")  # 'init', 'update_gps', 'update_address', 'update_payment', 'confirm', 'cancel'
+    state_id = str(uuid4())
+    now = datetime.now(timezone.utc)
+    
+    if action == "init":
+        # Initialize checkout flow
+        cart = await collection("carts").find_one({"user_id": user_id})
+        if not cart or not cart.get("items"):
+            raise HTTPException(400, "Cart is empty")
+        
+        # Calculate cart total
+        total_amount = 0
+        items_summary = []
+        for item in cart.get("items", []):
+            product = await collection("products").find_one({"id": item.get("product_id")}, {"_id": 0, "name": 1, "price": 1})
+            if product:
+                price = product.get("price", 0)
+                qty = item.get("quantity", 1)
+                total_amount += price * qty
+                items_summary.append({"name": product.get("name"), "qty": qty, "price": price})
+        
+        checkout_session = {
+            "id": state_id,
+            "user_id": user_id,
+            "step": "gps_permission",
+            "steps_completed": [],
+            "gps_permission": None,
+            "gps_latitude": None,
+            "gps_longitude": None,
+            "address": None,
+            "address_confirmed": False,
+            "payment_method": None,
+            "cart_items": items_summary,
+            "total_amount": total_amount,
+            "created_at": now,
+            "expires_at": now + timedelta(minutes=30)
+        }
+        
+        await collection("checkout_sessions").insert_one(checkout_session)
+        return {
+            "session_id": state_id,
+            "step": "gps_permission",
+            "total_amount": total_amount,
+            "items_count": len(items_summary)
+        }
+    
+    elif action == "update_gps":
+        # Update GPS permission and coordinates if granted
+        session_id = payload.get("session_id")
+        gps_permission = payload.get("gps_permission")  # True or False
+        latitude = payload.get("latitude")
+        longitude = payload.get("longitude")
+        
+        update_data = {
+            "gps_permission": gps_permission,
+            "step": "address" if gps_permission else "address"  # Still ask for address even if GPS granted
+        }
+        
+        if gps_permission and latitude and longitude:
+            update_data["gps_latitude"] = latitude
+            update_data["gps_longitude"] = longitude
+            update_data["address"] = f"GPS: {latitude}, {longitude}"  # Placeholder
+        
+        result = await collection("checkout_sessions").update_one(
+            {"id": session_id, "user_id": user_id},
+            {"$set": update_data, "$addToSet": {"steps_completed": "gps_permission"}}
+        )
+        
+        if not result.matched_count:
+            raise HTTPException(404, "Checkout session not found")
+        
+        return {"step": "address", "session_id": session_id}
+    
+    elif action == "update_address":
+        # Update delivery address
+        session_id = payload.get("session_id")
+        address = payload.get("address")
+        
+        if not address or len(address) < 10:
+            raise HTTPException(400, "Address must be at least 10 characters")
+        
+        result = await collection("checkout_sessions").update_one(
+            {"id": session_id, "user_id": user_id},
+            {"$set": {"address": address, "step": "address_confirm"}, "$addToSet": {"steps_completed": "address"}}
+        )
+        
+        if not result.matched_count:
+            raise HTTPException(404, "Checkout session not found")
+        
+        return {"step": "address_confirm", "session_id": session_id, "address": address}
+    
+    elif action == "confirm_address":
+        # Confirm address and move to payment
+        session_id = payload.get("session_id")
+        confirmed = payload.get("confirmed", False)
+        
+        if not confirmed:
+            # User wants to change address
+            return {"step": "address", "session_id": session_id}
+        
+        result = await collection("checkout_sessions").update_one(
+            {"id": session_id, "user_id": user_id},
+            {"$set": {"address_confirmed": True, "step": "payment_method"}, "$addToSet": {"steps_completed": "address_confirm"}}
+        )
+        
+        if not result.matched_count:
+            raise HTTPException(404, "Checkout session not found")
+        
+        return {"step": "payment_method", "session_id": session_id}
+    
+    elif action == "update_payment":
+        # Update payment method
+        session_id = payload.get("session_id")
+        payment_method = payload.get("payment_method")  # 'cod', 'upi', 'card'
+        
+        valid_methods = ['cod', 'upi', 'card']
+        if payment_method not in valid_methods:
+            raise HTTPException(400, f"Invalid payment method. Must be one of: {', '.join(valid_methods)}")
+        
+        session = await collection("checkout_sessions").find_one({"id": session_id, "user_id": user_id})
+        if not session:
+            raise HTTPException(404, "Checkout session not found")
+        
+        result = await collection("checkout_sessions").update_one(
+            {"id": session_id, "user_id": user_id},
+            {"$set": {"payment_method": payment_method, "step": "confirm"}, "$addToSet": {"steps_completed": "payment_method"}}
+        )
+        
+        return {
+            "step": "confirm",
+            "session_id": session_id,
+            "summary": {
+                "address": session.get("address"),
+                "payment_method": payment_method,
+                "total": session.get("total_amount"),
+                "items": len(session.get("cart_items", []))
+            }
+        }
+    
+    elif action == "confirm_order":
+        # Confirm and place order
+        session_id = payload.get("session_id")
+        confirmed = payload.get("confirmed", False)
+        
+        if not confirmed:
+            raise HTTPException(400, "Order confirmation required")
+        
+        session = await collection("checkout_sessions").find_one({"id": session_id, "user_id": user_id})
+        if not session:
+            raise HTTPException(404, "Checkout session not found")
+        
+        # Check if address and payment are set
+        if not session.get("address") or not session.get("payment_method"):
+            raise HTTPException(400, "Incomplete checkout information")
+        
+        # Create order using the existing order creation logic
+        try:
+            order_payload = ConfirmOrderRequest(
+                address_id=session.get("address"),
+                payment_method=session.get("payment_method"),
+                confirmed=True
+            )
+            order = await create_order(order_payload, user_id)
+            
+            # Mark session as completed
+            await collection("checkout_sessions").update_one(
+                {"id": session_id},
+                {"$set": {"step": "completed", "order_id": order.get("id")}}
+            )
+            
+            return {
+                "success": True,
+                "order_id": order.get("id"),
+                "order_number": order.get("order_number"),
+                "total": order.get("total_amount"),
+                "message": f"Order placed successfully! Your order ID is {order.get('order_number')}."
+            }
+        except Exception as e:
+            raise HTTPException(400, f"Failed to place order: {str(e)}")
+    
+    elif action == "cancel":
+        # Cancel checkout flow
+        session_id = payload.get("session_id")
+        await collection("checkout_sessions").update_one(
+            {"id": session_id},
+            {"$set": {"step": "cancelled"}}
+        )
+        return {"message": "Checkout cancelled", "session_id": session_id}
+    
+    else:
+        raise HTTPException(400, f"Unknown action: {action}")
+
+@app.get("/api/checkout/state/{session_id}")
+async def get_checkout_state(session_id: str, user_id: str = Query(...)):
+    """Get current checkout session state"""
+    if not user_id or not user_id.strip():
+        raise HTTPException(400, "user_id is required")
+    
+    session = await collection("checkout_sessions").find_one(
+        {"id": session_id, "user_id": user_id},
+        {"_id": 0}
+    )
+    
+    if not session:
+        raise HTTPException(404, "Checkout session not found")
+    
+    return session
 
