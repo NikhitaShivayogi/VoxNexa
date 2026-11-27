@@ -103,12 +103,12 @@
 
 | Model | Type | Provider | Purpose | Configuration |
 |-------|------|----------|---------|----------------|
-| **Gemini 3.5-Flash** | LLM | Google Gemini | Chat & Q&A | `.env`: `GEMINI_MODEL` |
-| **Text-Embedding-004** | Embedding | Google Gemini | Semantic Search | `.env`: `GEMINI_EMBEDDING_MODEL` |
+| **`gemini-3.5-flash`** | LLM | Google Gemini | Chat & Q&A | `.env`: `GEMINI_MODEL` |
+| **`models/text-embedding-004`** | Embedding | Google Gemini | Embeddings | `.env`: `GEMINI_EMBEDDING_MODEL` (legacy configured ID; see [MODELS_USED.md](./MODELS_USED.md)) |
 | **Chrome Speech Recognition** | ASR | Browser Built-in | Voice → Text | Automatic |
 | **Chrome Speech Synthesis** | TTS | Browser Built-in | Text → Voice | Automatic |
 
-All models are **FREE** and require no additional costs.
+Google model availability and pricing depend on the API account and model. Browser speech implementations vary by browser.
 
 ---
 
@@ -151,12 +151,12 @@ VoxNexa/
 │   │   ├── config.py           # Configuration
 │   │   ├── db.py               # MongoDB connection
 │   │   └── schemas.py          # Pydantic models
-│   ├── admin/                  # Admin CLI scripts
+│   ├── admin/                  # Admin CLI scripts and account guide
 │   │   ├── create_admin.py     # Create admin account
 │   │   ├── list_admins.py      # List all admins
 │   │   ├── delete_admin.py     # Delete admins
 │   │   ├── reset_admin_password.py  # Reset password
-│   │   └── seed_products.py    # Seed sample products
+│   │   └── CREATE_ADMIN_ACCOUNT.md  # Admin account guide
 │   ├── uploads/                # Product image uploads
 │   ├── requirements.txt        # Python dependencies
 │   └── .venv/                  # Python virtual environment
@@ -165,9 +165,7 @@ VoxNexa/
 ├── .env.example                # Example environment config
 ├── .gitignore                  # Git ignore rules
 ├── start-dev.ps1               # PowerShell start script
-├── README.md                   # This file
-├── CREATE_ADMIN_ACCOUNT.md     # Admin setup guide
-└── ADMIN_PANEL_GUIDE.md        # Admin usage guide
+└── README.md                   # This file
 ```
 
 ---
@@ -344,10 +342,10 @@ MONGODB_URI=mongodb://localhost:27017
 ECHO_MONGODB_DB=voxnexa
 
 # ========================
-# Google Gemini API (FREE!)
+# Google Gemini API
 # ========================
 GEMINI_API_KEY=AIzaSyXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
-GEMINI_MODEL=gemini-2.5-flash
+GEMINI_MODEL=gemini-3.5-flash
 GEMINI_EMBEDDING_MODEL=models/text-embedding-004
 
 # ========================
@@ -471,26 +469,17 @@ cd backend
 # Run admin creation script
 python admin/create_admin.py
 
-# Follow prompts:
-# - Enter name: Admin
-# - Enter email: admin@voxnexa.com
-# - Enter password: Admin@123
+# Follow the prompts for email, password, and admin name.
+# The password is hidden while typing; use a strong password.
 ```
 
-**Success:** You'll see `✅ Admin created successfully!`
+**Success:** The script confirms that the admin account was created.
 
 ---
 
-### Step 9: Seed Sample Products (Optional)
+### Step 9: Add Products Through the Admin Panel
 
-Add sample products to test the system:
-
-```powershell
-# In backend folder with virtual environment active
-python admin/seed_products.py
-
-# This will create 20+ sample products
-```
+The store has no default or sample products. Sign in to the Admin Panel and add products; saved products will appear in the customer store.
 
 ---
 
@@ -500,8 +489,8 @@ python admin/seed_products.py
 
 1. **Go to:** http://localhost:5173
 2. **Click microphone** icon (allow permissions)
-3. **Say:** "Show me headphones"
-4. **Should see:** Product list with headphones
+3. **Say:** "Show me [a product you added in the Admin Panel]"
+4. **Should see:** The matching product list
 5. **Try:** "Tell me about option 1"
 6. **Should hear:** Full product details
 
@@ -549,7 +538,6 @@ npm run dev
 # Admin tools (backend folder, venv active)
 python admin/create_admin.py        # Create admin
 python admin/list_admins.py         # List admins
-python admin/seed_products.py       # Add sample products
 ```
 
 ---
@@ -575,7 +563,7 @@ net stop MongoDB
 | `MONGODB_URI` | MongoDB connection string | `mongodb://localhost:27017` | Yes |
 | `ECHO_MONGODB_DB` | Database name | `voxnexa` | Yes |
 | `GEMINI_API_KEY` | Google Gemini API key | - | Yes |
-| `GEMINI_MODEL` | Gemini chat model | `gemini-2.5-flash` | Yes |
+| `GEMINI_MODEL` | Gemini chat model ID | `gemini-3.5-flash` | Yes |
 | `GEMINI_EMBEDDING_MODEL` | Embedding model | `models/text-embedding-004` | Yes |
 | `JWT_SECRET` | Secret for JWT tokens | - | Yes |
 | `JWT_ALGORITHM` | JWT algorithm | `HS256` | No |
@@ -664,7 +652,7 @@ uvicorn app.main:app --port 8080 --reload
 
 ### For Administrators
 
-See **[ADMIN_PANEL_GUIDE.md](ADMIN_PANEL_GUIDE.md)** for comprehensive admin documentation.
+See **[CREATE_ADMIN_ACCOUNT.md](backend/admin/CREATE_ADMIN_ACCOUNT.md)** for admin account creation instructions.
 
 **Quick Start:**
 1. Go to: http://localhost:5173/admin.html
@@ -711,12 +699,9 @@ cd backend
 .\.venv\Scripts\python.exe admin/reset_admin_password.py
 ```
 
-**Seed Sample Products:**
-```powershell
-.\.venv\Scripts\python.exe admin/seed_products.py
-```
+**Add Products:** Sign in to the Admin Panel and create products there. The store does not load sample/default products.
 
-For detailed admin documentation, see: **[CREATE_ADMIN_ACCOUNT.md](CREATE_ADMIN_ACCOUNT.md)**
+For detailed admin documentation, see: **[CREATE_ADMIN_ACCOUNT.md](backend/admin/CREATE_ADMIN_ACCOUNT.md)**
 
 ---
 
@@ -930,7 +915,7 @@ mongod --dbpath C:\data\db
 **Solution:**
 1. Verify API key is correct in `.env`
 2. Check key has proper permissions
-3. Ensure model name is correct: `gemini-2.5-flash`
+3. Check `GEMINI_MODEL` is set as intended; see [MODELS_USED.md](./MODELS_USED.md) for the configured model ID.
 4. Try regenerating API key at https://aistudio.google.com/app/apikey
 
 #### Voice Not Working
@@ -953,18 +938,14 @@ mongod --dbpath C:\data\db
   - ✅ `http://localhost:5173/admin.html`
   - ❌ `http://localhost:5173/admin`
 
-#### Products Not Visible
+#### Products Not Visible in the Store
 
-**Problem:** Products don't show in admin panel
+**Problem:** Products added in the Admin Panel don't appear in the customer store
 
 **Solution:**
-1. Log in to admin panel first
-2. Products only display after authentication
-3. Check if products exist in database:
-```powershell
-cd backend
-.\.venv\Scripts\python.exe admin/seed_products.py
-```
+1. Confirm the product was saved in the Admin Panel
+2. Refresh the customer store so it reloads the catalog from the database
+3. Check the backend and MongoDB logs if the product is still missing
 
 ### Getting Help
 
@@ -1115,8 +1096,7 @@ SOFTWARE.
 
 ## 📚 Additional Documentation
 
-- **[CREATE_ADMIN_ACCOUNT.md](CREATE_ADMIN_ACCOUNT.md)** - Complete guide for admin account creation and management
-- **[ADMIN_PANEL_GUIDE.md](ADMIN_PANEL_GUIDE.md)** - Comprehensive admin panel usage documentation
+- **[CREATE_ADMIN_ACCOUNT.md](backend/admin/CREATE_ADMIN_ACCOUNT.md)** - Complete guide for admin account creation and management
 
 ---
 

@@ -1,552 +1,198 @@
+# How AI Features Work in VoxNexa
 
-# How AI Models Work in VoxNexa - Complete Guide
+This guide describes what the current code does. It distinguishes configured
+Gemini models from browser speech APIs and ordinary application logic.
 
-## 🎯 Simple Overview
+## At a glance
 
-Your VoxNexa uses **3 types of AI models**:
+| User action or feature | What VoxNexa uses |
+|---|---|
+| Speak to the assistant | Browser Speech Recognition API |
+| Speak a response aloud | Browser Speech Synthesis API |
+| Ask an open-ended assistant question | Google Gemini, configured as `gemini-3.5-flash` |
+| Search the product catalog in the assistant | Backend keyword/regex search; some requests can also be answered by Gemini |
+| Search by meaning (semantic/RAG search) | Embedding code is present, but its configured model `models/text-embedding-004` was shut down by Google |
+| Match commands such as sign-in or go home | Frontend JavaScript pattern matching |
+| Store users, products, and orders | MongoDB; it is a database, not an AI model |
 
-1. **Browser Built-in Models** (for voice) - FREE, automatic
-2. **Gemini API Models** (for chat & search) - FREE, you configured
-3. **MongoDB** (for data storage) - No AI, just database
+The chat model ID configured in this project is `gemini-3.5-flash`. The
+embedding model ID is a separate setting with a different purpose. Browser
+speech APIs do not expose a model ID selected by VoxNexa.
 
----
+## The voice and assistant flow
 
-## 📊 COMPLETE MODEL FLOW DIAGRAM
-
-```
-USER SPEAKS: "I want to sign in"
-         ↓
-┌────────────────────────────────────────────────────────┐
-│ MODEL 1: Browser Speech Recognition                    │
-│ (Google's ASR model - built into Chrome)               │
-│ Location: Inside Chrome browser                        │
-│ Your code: frontend/src/App.jsx line 1378-1455         │
-└────────────────────────────────────────────────────────┘
-         ↓
-    TEXT: "I want to sign in"
-         ↓
-┌────────────────────────────────────────────────────────┐
-│ NO AI MODEL - Just Pattern Matching                    │
-│ Code checks if text matches patterns                   │
-│ Your code: frontend/src/App.jsx line 859-1370          │
-│ Example: if (/sign\s+in/.test(text)) → login          │
-└────────────────────────────────────────────────────────┘
-         ↓
-    ACTION: Start login flow
-         ↓
-┌────────────────────────────────────────────────────────┐
-│ MODEL 2: Browser Speech Synthesis                      │
-│ (Google's TTS model - built into Chrome)               │
-│ Location: Inside Chrome browser                        │
-│ Your code: frontend/src/App.jsx line 401-450           │
-└────────────────────────────────────────────────────────┘
-         ↓
-    ECHO SPEAKS: "Please say your email address"
-         ↓
-┌────────────────────────────────────────────────────────┐
-│ USER SPEAKS: "john at gmail dot com"                   │
-│ → Goes back to MODEL 1 (Speech Recognition)           │
-└────────────────────────────────────────────────────────┘
-         ↓
-    TEXT: "john at gmail dot com"
-         ↓
-    CLEANED: "john@gmail.com"
-         ↓
-┌────────────────────────────────────────────────────────┐
-│ NO AI MODEL - Database Query                           │
-│ MongoDB checks if email exists                         │
-│ Your code: backend/app/main.py line 184-209            │
-└────────────────────────────────────────────────────────┘
-         ↓
-    RESULT: User found, logged in!
-         ↓
-┌────────────────────────────────────────────────────────┐
-│ MODEL 2: Browser Speech Synthesis (again)              │
-│ ECHO SPEAKS: "Welcome back, John!"                     │
-└────────────────────────────────────────────────────────┘
+```text
+User speaks or types
+        |
+        v
+Browser speech recognition turns voice into text (voice input only)
+        |
+        v
+Frontend handles known commands with application code
+        |
+        +--> Known command: run its application flow
+        |
+        +--> Other message: POST /api/assistant/stream
+                     |
+                     v
+             Backend checks for product-search intent
+                     |
+                     +--> Matching products: return product results
+                     |
+                     +--> Otherwise: ask Gemini for a response
+        |
+        v
+Frontend displays the response and may read it aloud
 ```
 
----
-
-## 🔧 MODEL 1: Browser Speech Recognition (Voice → Text)
-
-### **What it does:**
-Converts your voice into text
-
-### **Model name:**
-Google's Universal Speech Model (USM) - built into Chrome
-
-### **Where it runs:**
-Google's servers (Chrome sends audio there)
-
-### **Your code location:**
-`frontend/src/App.jsx` - **line 1378** (function starts here)
-
-### **Exact code:**
-```javascript
-function startListening() {
-  // This line uses Chrome's built-in model:
-  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
-  const recognition = new SpeechRecognition()  // ← Chrome's hidden AI model
-  
-  recognition.lang = 'en-IN'  // Indian English
-  recognition.continuous = false
-  recognition.interimResults = false
-
-  // When Chrome's model finishes converting voice → text:
-  recognition.onresult = (event) => {
-    const transcript = event.results[0][0].transcript  // ← TEXT from voice
-    console.log('You said:', transcript)
-    handleInput(transcript)  // Send text to command router
-  }
-
-  recognition.start()  // ← Start Chrome's AI model
-}
-```
-
-### **How it actually works:**
-```
-1. recognition.start() called
-   ↓
-2. Chrome opens microphone
-   ↓
-3. Chrome records your voice audio
-   ↓
-4. Chrome sends audio to Google servers
-   ↓
-5. Google's ASR model processes it
-   ↓
-6. Google returns text
-   ↓
-7. recognition.onresult fires with text
-   ↓
-8. Your handleInput() receives the text
-```
-
-### **You don't need to:**
-- ❌ Download any model
-- ❌ Configure API key for this
-- ❌ Write model name anywhere
-
-### **Chrome handles everything automatically!**
-
----
-
-## 🔊 MODEL 2: Browser Speech Synthesis (Text → Voice)
-
-### **What it does:**
-Makes Echo speak (text → sound)
-
-### **Model name:**
-Google WaveNet v2 - built into Chrome
-
-### **Where it runs:**
-Google's servers (for online voices) or local (for system voices)
-
-### **Your code location:**
-`frontend/src/App.jsx` - **line 401** (function starts here)
-
-### **Exact code:**
-```javascript
-function speakWithBrowser(text, onEnd) {
-  // This uses Chrome's built-in TTS model:
-  const utt = new SpeechSynthesisUtterance(text)  // ← Chrome's hidden AI model
-  utt.lang = 'en-IN'  // Indian English voice
-  utt.rate = 0.92  // Slightly slower for clarity
-
-  // Get available voices from Chrome
-  const voices = window.speechSynthesis.getVoices()
-  const targetLang = 'en-IN'
-  const match = voices.find(v => v.lang === targetLang)
-  if (match) utt.voice = match  // Use Indian English voice
-
-  // After speaking ends:
-  utt.onend = () => {
-    onEnd?.()  // Callback
-    setTimeout(() => startListening(), 1000)  // Restart listening
-  }
-  
-  window.speechSynthesis.speak(utt)  // ← Chrome speaks!
-}
-```
-
-### **How it actually works:**
-```
-1. speakWithBrowser("Welcome back") called
-   ↓
-2. new SpeechSynthesisUtterance(text) created
-   ↓
-3. Chrome's TTS model converts text → audio
-   ↓
-4. Audio plays through your speakers
-   ↓
-5. utt.onend fires when done
-   ↓
-6. startListening() called again
-```
-
-### **You don't need to:**
-- ❌ Download any model
-- ❌ Configure API key for this
-- ❌ Write model name anywhere
-
-### **Chrome handles everything automatically!**
-
----
-## 🤖 MODEL 3: Gemini API (Real-time Q&A)
-
-### **What it does:**
-Answers questions that don't match commands
-
-### **Model name:**
-**`gemini-3.5-flash`** ← YOU configured this in `.env`
-
-### **Where it runs:**
-Google AI servers (online required)
-
-### **Your configuration:**
-`.env` file:
-```env
-GEMINI_API_KEY=AIza...
-GEMINI_MODEL=gemini-3.5-flash  ← THIS is the model name
-```
-
-### **Backend initialization:**
-`backend/app/main.py` - **line 39-44**:
-```python
-from .services.gemini_service import get_gemini_service
-
-# This line creates connection to Gemini API:
-gemini_service = get_gemini_service(
-    api_key=settings.gemini_api_key,        # From .env
-    model_name=settings.gemini_model,       # "gemini-3.5-flash"
-    embedding_model=settings.gemini_embedding_model
-)
-```
-
-### **Where Gemini is called:**
-`backend/app/main.py` - **line 491-620** (assistant_stream function)
-
-### **Exact code flow:**
-```python
-@app.post("/api/assistant/stream")
-async def assistant_stream(payload: AssistantRequest, user_id: str | None = Query(None)):
-    """Real-time conversational AI using Gemini streaming"""
-    
-    # Build system prompt
-    system_prompt = f"""You are Echo, a helpful shopping assistant for VoxNexa.
-    Language: {lang}
-    Page: {context['current_page']}
-    User: {context.get('user_name', 'Guest')}
-    """
-    
-    # Call Gemini API:
-    async for text_chunk in gemini_service.stream_chat(
-        system_prompt,      # Instructions for Gemini
-        message,            # User's question
-        context             # Current page, user info, etc.
-    ):
-        # Stream response back to frontend
-        yield f"data: {json.dumps({'type': 'text', 'text': text_chunk})}\n\n"
-```
-
-### **What gemini_service.stream_chat() does internally:**
-`backend/app/services/gemini_service.py`:
-```python
-async def stream_chat(self, system_prompt: str, user_message: str, context: dict):
-    """Send request to Gemini API and stream response"""
-    
-    # Prepare API request
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model_name}:streamGenerateContent"
-    
-    headers = {
-        "Content-Type": "application/json",
-        "x-goog-api-key": self.api_key  # Your API key from .env
-    }
-    
-    payload = {
-        "contents": [{
-            "role": "user",
-            "parts": [{"text": f"{system_prompt}\n\nUser: {user_message}"}]
-        }],
-        "generationConfig": {
-            "temperature": 0.7,
-            "maxOutputTokens": 500
-        }
-    }
-    
-    # Send to Google's servers
-    async with httpx.AsyncClient() as client:
-        async with client.stream("POST", url, headers=headers, json=payload) as response:
-            async for line in response.aiter_lines():
-                # Parse streaming response
-                data = json.loads(line)
-                text = data['candidates'][0]['content']['parts'][0]['text']
-                yield text  # Send back to frontend
-```
-
-### **When is Gemini used?**
-Only when user asks a question that doesn't match any command:
-
-```javascript
-// frontend/src/App.jsx - Priority 7 (last resort)
-if (no_command_matched) {
-    // Send to Gemini API
-    const response = await fetch(`${API}/api/assistant/stream`, {
-        method: 'POST',
-        body: JSON.stringify({
-            message: text,           // User's question
-            language: language,      // en, kn, hi, ta, te
-            current_page: page       // home, cart, profile, etc.
-        })
-    })
-    // Gemini responds → Echo speaks it
-}
-```
-
-### **Example:**
-```
-User: "What languages do you support?"
-    ↓ (No command pattern matches)
-    ↓
-Frontend sends to: POST /api/assistant/stream
-    ↓
-Backend calls Gemini API with your key
-    ↓
-Gemini responds: "We support English, Kannada, Hindi, Tamil, and Telugu..."
-    ↓
-Echo speaks the response
-```o speaks the response
-```
-
----
-
-## 🔍 MODEL 4: Gemini Embeddings (Product Search)
-
-### **What it does:**
-Converts search queries into vectors for semantic search
-
-### **Model name:**
-**`models/text-embedding-004`** ← YOU configured this
-
-### **Your configuration:**
-`.env` file:
-```env
-GEMINI_EMBEDDING_MODEL=models/text-embedding-004  ← THIS is the model
-```
-
-### **Where it's used:**
-`backend/app/services/rag_service.py` (not heavily used in current version)
-
-### **How it works:**
-```python
-# Convert text to vector
-query_vector = await embedding_service.embed("water bottle")
-# Result: [0.123, -0.456, 0.789, ...] ← 768 numbers
-
-# Find similar products
-similar_products = await vector_search(query_vector)
-```
-
-### **Currently in VoxNexa:**
-You're using **regex text search** more than embeddings:
-```python
-# backend/app/main.py line 326-380
-async def _search_products(q: str):
-    clean_q = _clean_search_query(q)  # "water bottle"
-    
-    # Regex search (no AI model):
-    or_clauses = [
-        {"name": {"$regex": "water", "$options": "i"}},
-        {"brand": {"$regex": "water", "$options": "i"}},
-        {"name": {"$regex": "bottle", "$options": "i"}},
-        # ...
-    ]
-    
-    items = await collection("products").find({"$or": or_clauses})
-    return items
-```
-
----
-
-## 📋 COMPLETE MODEL USAGE TABLE
-
-| User Action | Which Model Used | Where Configured | Code Location |
-|-------------|------------------|------------------|---------------|
-| **User speaks** | Browser Speech Recognition (Google ASR) | ❌ Auto (Chrome) | `frontend/src/App.jsx:1378` |
-| **Echo speaks** | Browser Speech Synthesis (WaveNet) | ❌ Auto (Chrome) | `frontend/src/App.jsx:401` |
-| **User asks question** | Gemini 3.5 Flash | ✅ `.env` | `backend/app/main.py:491` |
-| **Product search** | Regex (no AI) or Text Embedding 004 | ✅ `.env` | `backend/app/main.py:326` |
-| **Command routing** | ❌ No model (pattern matching) | N/A | `frontend/src/App.jsx:859` |
-| **Data storage** | ❌ No model (MongoDB) | ✅ `.env` | `backend/app/db.py` |
-
----
-
-## 🎯 SIMPLE FLOW FOR YOUR MA'AM
-
-### **Scenario: User says "What languages do you support?"**
-
-```
-STEP 1: Voice → Text
-├─ User speaks into mic
-├─ Chrome's Speech Recognition model converts to text
-├─ Code: frontend/src/App.jsx:1378 - startListening()
-└─ Result: "What languages do you support?"
-
-STEP 2: Check if it matches a command
-├─ Code: frontend/src/App.jsx:859 - handleInput()
-├─ Checks patterns: login? register? search? cart?
-└─ Result: ❌ No match (it's a question)
-
-STEP 3: Send to Gemini API
-├─ Code: frontend/src/App.jsx:1190+ - fetch('/api/assistant/stream')
-├─ Backend: backend/app/main.py:491 - assistant_stream()
-├─ Backend calls: gemini_service.stream_chat()
-├─ Gemini API URL: https://generativelanguage.googleapis.com/.../gemini-3.5-flash:streamGenerateContent
-├─ Gemini model processes question
-└─ Result: "We support English, Kannada, Hindi, Tamil, Telugu"
-
-STEP 4: Echo speaks response
-├─ Code: frontend/src/App.jsx:401 - speakWithBrowser()
-├─ Chrome's Speech Synthesis model converts text → voice
-└─ Result: 🔊 User hears "We support English..."
-
-STEP 5: Restart listening
-├─ After speaking ends
-├─ Code: frontend/src/App.jsx:1378 - startListening()
-└─ Back to STEP 1 (loop continues)
-```
-
----
-
-## 💡 KEY INSIGHTS
-
-### **1. Most of the time, NO Gemini is used!**
-```
-90% of interactions: Browser models only (free, fast)
-├─ "Sign in" → Pattern match → Browser TTS
-├─ "Add to cart" → Pattern match → Browser TTS
-├─ "Show products" → MongoDB search → Browser TTS
-└─ "Go back" → Pattern match → Browser TTS
-
-10% of interactions: Gemini API
-├─ "What is your return policy?" → Gemini
-├─ "Tell me about this product" → Gemini
-└─ Random questions → Gemini
-```
-
-### **2. You configured 2 models explicitly:**
-```
-✅ gemini-3.5-flash (chat)
-✅ models/text-embedding-004 (embeddings)
-```
-
-### **3. Chrome provides 2 models automatically:**
-```
-✅ Speech Recognition (voice → text)
-✅ Speech Synthesis (text → voice)
-```
-
-### **4. No model used for:**
-```
-✅ Command routing (pattern matching)
-✅ Database queries (MongoDB)
-✅ Email validation (regex)
-```
-
----
-
-## 🔑 API KEY FLOW
-
-### **How your Gemini API key is used:**
-
-```
-1. You create key at: https://aistudio.google.com/app/apikey
-   ↓
-2. You paste it in: .env file
-   GEMINI_API_KEY=AIza...
-   ↓
-3. Backend reads it: backend/app/config.py
-   gemini_api_key: str = ""  # Reads from .env
-   ↓
-4. Backend initializes: backend/app/main.py:39
-   gemini_service = get_gemini_service(api_key=settings.gemini_api_key)
-   ↓
-5. When user asks question: backend/app/main.py:491
-   gemini_service.stream_chat() uses the key
-   ↓
-6. HTTP request sent:
-   POST https://generativelanguage.googleapis.com/...
-   Header: x-goog-api-key: AIza...  ← Your key
-   ↓
-7. Google verifies key → Returns response
-```
-
----
-
-## 📞 HOW TO VERIFY MODELS ARE WORKING
-
-### **Test Browser Speech Recognition:**
-```javascript
-// Open Chrome Console (F12) and paste:
-const r = new webkitSpeechRecognition();
-r.lang = 'en-IN';
-r.onresult = (e) => console.log('You said:', e.results[0][0].transcript);
-r.start();
-// Speak now!
-```
-
-### **Test Browser Speech Synthesis:**
-```javascript
-// Open Chrome Console and paste:
-const u = new SpeechSynthesisUtterance('Hello from VoxNexa');
-u.lang = 'en-IN';
-window.speechSynthesis.speak(u);
-// Listen!
-```
-
-### **Test Gemini API:**
-```bash
-# From backend directory:
-cd backend
-python -c "
-from app.config import settings
-from app.services.gemini_service import get_gemini_service
-gemini = get_gemini_service(settings.gemini_api_key, settings.gemini_model, settings.gemini_embedding_model)
-print('Gemini API key configured:', bool(settings.gemini_api_key))
-print('Gemini model:', settings.gemini_model)
-"
-```
-
-### **Test Full Voice Flow:**
-1. Start backend: `cd backend && python -m uvicorn app.main:app --reload`
-2. Start frontend: `cd frontend && npm run dev`
-3. Open: http://localhost:5173
-4. Click mic button → Speak "Hello"
-5. Check console logs to see flow
-
----
-
-## ✅ SUMMARY FOR YOUR MA'AM
-
-**"How do AI models work in VoxNexa?"**
-
-1. **Browser models (automatic):**
-   - Chrome has built-in speech AI
-   - You just call `new webkitSpeechRecognition()`
-   - No configuration needed
-
-2. **Gemini models (you configured):**
-   - You set `GEMINI_MODEL=gemini-3.5-flash` in `.env`
-   - Backend uses this for user questions
-   - Requires API key from Google
-
-3. **Most of the time:**
-   - Voice uses Chrome's models (no Gemini)
-   - Commands use pattern matching (no AI)
-   - Only random questions go to Gemini
-
-4. **Your code:**
-   - Frontend: Uses Chrome APIs
-   - Backend: Uses Gemini 3.5 Flash API with your key
-   - Both work together seamlessly
+Typed text follows the same frontend command handling without the speech
+recognition step.
+
+## 1. Voice input: Browser Speech Recognition
+
+The frontend uses `window.SpeechRecognition` or
+`window.webkitSpeechRecognition` when the user speaks. It sets the recognition
+language to `en-IN`, waits for a final result, then passes the recognized text
+to the frontend's `handleInput()` function.
+
+VoxNexa does not name or configure the underlying speech-recognition model.
+The browser and operating system determine how the browser implements the API
+and where recognition is processed. It is not accurate to identify it as a
+specific Google model based only on this project code.
+
+If the browser does not support the API or microphone permission is denied,
+the voice-input flow cannot proceed. Users can still type into the app.
+
+## 2. Voice output: Browser Speech Synthesis
+
+The frontend uses `SpeechSynthesisUtterance` and `window.speechSynthesis` to
+read text aloud. It requests an `en-IN` voice when one is available; the actual
+voice depends on the browser and operating system.
+
+VoxNexa does not select a Google WaveNet model or another named text-to-speech
+model. This browser feature is separate from the Gemini chat request.
+
+## 3. Command handling and product search
+
+Before calling the assistant API, the frontend checks for supported actions
+such as navigation, sign-in, registration, and other guided flows. These
+checks use ordinary JavaScript patterns and are not AI model calls.
+
+For other messages, the frontend sends a request to
+`POST /api/assistant/stream`. The backend may identify a product-search
+request and search the MongoDB product catalog using keyword/regex matching.
+When products match, it can return those results without asking Gemini to
+generate the answer. If Gemini is needed, the backend adds the relevant
+conversation and shopping context to the prompt.
+
+Therefore, not every voice command or product search uses Gemini, and product
+matching is not always semantic search.
+
+## 4. Conversational assistant: Google Gemini
+
+### Configured model
+
+The chat model ID configured by VoxNexa is **`gemini-3.5-flash`**. The backend
+reads the `GEMINI_MODEL` setting and passes it to the Gemini service. A
+`GEMINI_MODEL` operating-system environment variable can override the value in
+`.env` and the code default.
+
+The backend also needs a valid `GEMINI_API_KEY`. If the key is missing, the
+Gemini service is not initialized, so requests that need a Gemini response
+cannot be completed by that model.
+
+### How the request works
+
+1. The frontend sends the user's message to `/api/assistant/stream`.
+2. The FastAPI route checks context and product-search intent.
+3. If it needs a generated answer, it calls
+   `gemini_service.stream_chat()`.
+4. The service uses the installed `google-generativeai` Python SDK and calls
+   `GenerativeModel.generate_content()`.
+5. The backend sends response text to the browser as Server-Sent Events (SSE).
+   The frontend reads those events and updates the assistant message.
+
+**Important:** The endpoint response is streamed to the browser, but the
+Gemini SDK call in `stream_chat()` first obtains a generated response and then
+the application splits that text into word-sized chunks. The current code does
+not use Google's model-token streaming API.
+
+Relevant files:
+
+- Configuration: `backend/app/config.py`
+- Service initialization and assistant route: `backend/app/main.py`
+- Gemini SDK calls: `backend/app/services/gemini_service.py`
+- Frontend request and SSE handling: `frontend/src/App.jsx`
+
+For current pricing and model availability, see
+[`MODELS_USED.md`](./MODELS_USED.md) and Google's linked pricing information.
+Pricing depends on the Google API account and usage; do not assume the API is
+always free.
+
+## 5. Embeddings and semantic search (currently needs an update)
+
+The project configuration still names **`models/text-embedding-004`** for
+embeddings. Embeddings turn text into vectors so a search system can find
+related meanings, not just matching words.
+
+The RAG service contains code intended to embed product text, save vectors in
+MongoDB, and compare a query vector with stored product vectors. However,
+Google shut down `text-embedding-004` on **January 14, 2026**. The project has
+not migrated this setting to a supported replacement, so do not describe this
+embedding model as currently working.
+
+There is an additional behavior to know: the embedding helper catches API
+errors and returns a zero vector. As a result, a failed request may not appear
+as a raised error at the call site and semantic-search results may be
+unreliable. The assistant's ordinary product search uses keyword/regex code
+instead and does not depend on embeddings.
+
+Relevant files:
+
+- Embedding setting and API call: `backend/app/config.py` and
+  `backend/app/services/gemini_service.py`
+- Product embedding and semantic search: `backend/app/services/rag_service.py`
+
+## A simple example
+
+If a user says **"Show me a laptop"**:
+
+1. The browser may convert the speech to text.
+2. Frontend command handling decides how to process the text.
+3. The backend searches product names and related fields using the catalog
+   search logic.
+4. If products match, the backend can return those products without Gemini.
+   For a message that needs a conversational answer, it calls the configured
+   Gemini chat model.
+5. The frontend displays the response and can speak it with the browser's
+   speech-synthesis API.
+
+If a user asks an open-ended question, such as **"What makes this product
+useful?"**, the request can go to the Gemini chat flow. The exact response
+depends on the prompt, available context, API configuration, and model output.
+
+## What is and is not an AI model here
+
+- **Gemini chat:** a configured external model for generating conversational
+  responses.
+- **Embedding model:** an old model ID remains in configuration, but Google has
+  shut it down; the feature needs migration.
+- **Browser speech:** APIs used by the browser; VoxNexa does not configure the
+  underlying speech models.
+- **Pattern matching:** ordinary frontend/backend code for commands and product
+  matching.
+- **MongoDB:** application data storage, not an AI model.
+
+## Presentation summary
+
+> "VoxNexa uses Google Gemini `gemini-3.5-flash` for conversational answers.
+> The frontend uses browser speech APIs for voice input and spoken output.
+> Known commands and regular product search use application code. The project
+> also contains an older embedding setting for semantic search, but that model
+> was shut down and needs to be updated."
+
+## References
+
+- Project model details and pricing: [`MODELS_USED.md`](./MODELS_USED.md)
+- [Google Gemini API model deprecations](https://ai.google.dev/gemini-api/docs/deprecations)
+- [Google Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing)

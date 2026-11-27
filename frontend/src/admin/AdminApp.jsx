@@ -291,6 +291,29 @@ function AdminApp({ onSwitchToStore }) {
     }
   }
 
+  async function handleDeleteCustomer(customer) {
+    const customerName = customer.name || customer.email
+    const confirmed = window.confirm(
+      `Remove ${customerName} (${customer.email})? Their account and cart will be deleted, but their order history will be retained.`
+    )
+    if (!confirmed) return
+
+    try {
+      const res = await fetch(`${API}/api/admin/customers/${encodeURIComponent(customer.id)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` }
+      })
+      const result = await res.json()
+      if (!res.ok) throw new Error(result.detail || 'Could not remove customer.')
+      setCustomers((list) => list.filter((item) => item.id !== customer.id))
+      if (selectedCustomer?.id === customer.id) setSelectedCustomer(null)
+      showToastMsg(`Removed "${customerName}". Order history was retained.`)
+      loadAllData()
+    } catch (err) {
+      showToastMsg(err.message || 'Could not remove customer.')
+    }
+  }
+
   async function handleQuickStockChange(id, delta) {
     const target = products.find((p) => p.id === id)
     if (!target) return
@@ -1153,8 +1176,13 @@ function AdminApp({ onSwitchToStore }) {
                           <td style={{ textAlign: 'right' }}>
                             <button className="admin-btn-icon"
                               onClick={() => setSelectedCustomer({ ...cust, orders: customerOrders, totalSpent })}
-                              title="View Details">
+                              title="View Details" aria-label={`View ${cust.name} details`}>
                               <Eye size={14} />
+                            </button>
+                            <button className="admin-btn-icon danger"
+                              onClick={() => handleDeleteCustomer(cust)}
+                              title="Remove Customer" aria-label={`Remove ${cust.name}`}>
+                              <Trash2 size={14} />
                             </button>
                           </td>
                         </tr>

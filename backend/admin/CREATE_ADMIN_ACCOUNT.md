@@ -9,7 +9,7 @@ Welcome to VoxNexa! Before you can manage your store, you need to create an admi
 Make sure your project is running:
 
 1. **Backend server** is running on: http://localhost:8000
-2. **Frontend server** is running on: http://localhost:5173 or http://localhost:5174
+2. **Frontend server** is running at the URL shown in its terminal (normally http://localhost:5173).
 
 **Not running yet?** Open a terminal and run:
 ```powershell
@@ -22,7 +22,7 @@ Make sure your project is running:
 
 ### Step 1: Open the Admin Panel
 
- frontend is on port 5173:
+The frontend is normally available at:
 ```
 http://localhost:5173/admin.html
 ```
@@ -96,22 +96,23 @@ cd backend
 
 ### Step 4: Follow the Prompts
 
-The script will ask you:
+The script asks for the email and password, then the admin name:
 
 ```
-Enter admin name: John Doe
 Enter admin email: admin@voxnexa.com
 Enter admin password: ********
-Confirm password: ********
+Admin name [VoxNexa Administrator]: John Doe
 ```
 
-Type your details and press Enter after each.
+Type your details and press Enter after each. The password is entered without
+being displayed and must be at least 8 characters and no more than 72 UTF-8
+bytes.
 
 ### Step 5: Success!
 
 You'll see:
 ```
-✓ Admin created successfully!
+Admin account created for admin@voxnexa.com
 ```
 
 ### Step 6: Log In
@@ -204,7 +205,7 @@ cd backend
 For absolute beginners, here's the fastest path:
 
 1. ✅ Make sure servers are running: `.\start-dev.ps1`
-2. ✅ Open browser: http://localhost:5174/admin.html
+2. ✅ Open browser: http://localhost:5173/admin.html
 3. ✅ Click "Set up Master Admin"
 4. ✅ Enter your name, email, and password (min 8 characters)
 5. ✅ Click "Create Admin"
@@ -216,10 +217,8 @@ For absolute beginners, here's the fastest path:
 
 ## 📚 What's Next?
 
-After creating your admin account, check out:
-
-- **ADMIN_PANEL_GUIDE.md** - Complete guide on using all admin features
-- **README.md** - Full project documentation
+After creating your admin account, see the [project README](../../README.md)
+for the rest of the project documentation.
 
 Enjoy managing your VoxNexa! 🚀
 
@@ -317,7 +316,7 @@ Enter your choice (1-3):
 **About Deleting ALL Admins:**
 - This removes every admin account from your database
 - You cannot undo this action
-- After deletion, visit http://localhost:5175/admin.html to create a new master admin
+- After deletion, visit the frontend URL shown in its terminal (normally http://localhost:5173/admin.html) to create a new master admin
 - Your products, orders, and customer data are **NOT affected** - only admin accounts are deleted
 
 **About Deleting Specific Admin:**
@@ -333,16 +332,18 @@ Enter your choice (1-3):
 
 ---
 
-## 📂 Admin Management Scripts Location
+## 📂 Admin Management Scripts and Reference Location
 
-All admin management scripts are in the `backend/admin/` folder:
+All admin management scripts and this account-creation reference are in the
+`backend/admin/` folder:
 
 ```
 backend/admin/
 ├── create_admin.py       # Create new admin account
 ├── list_admins.py        # List all admins
 ├── delete_admin.py       # Delete admin accounts
-└── reset_admin_password.py  # Reset admin password
+├── reset_admin_password.py  # Reset admin password
+└── CREATE_ADMIN_ACCOUNT.md  # Account creation and management guide
 ```
 
 These scripts help you maintain complete control over admin access to your VoxNexa! 🎉

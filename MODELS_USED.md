@@ -1,226 +1,159 @@
-# VoxNexa - Explicit AI Models Used
+# VoxNexa - AI Models Used
 
-## Overview
-VoxNexa uses **Google Gemini** models for AI functionality. These are explicitly configured in the `.env` file.
+This guide explains the AI models and voice features in simple terms. It lists
+what VoxNexa is configured to use, what each item does, why it is used, and
+what is known about its cost.
 
----
+## Models and AI features at a glance
 
-## 1️⃣ CHAT MODEL (Conversational AI)
+| Feature | Name in VoxNexa | What it does | Status |
+|---|---|---|---|
+| Shopping assistant chat | Google Gemini `gemini-3.5-flash` | Understands a customer's question and writes a reply | Configured as the chat model |
+| Product meaning search | Google Gemini `models/text-embedding-004` | Turns product text into numbers that can be compared by meaning | Old model ID still in configuration; Google shut it down |
+| Voice input | Browser Speech Recognition | Turns spoken words into text | Browser feature; no model ID is set by VoxNexa |
+| Spoken reply | Browser Speech Synthesis | Reads text aloud | Browser feature; no model ID is set by VoxNexa |
 
-### **Model Name:** `gemini-3.5-flash`
-
-**Location in code:**
-- `.env` → `GEMINI_MODEL=gemini-3.5-flash`
-- `backend/app/config.py` → `gemini_model: str = "gemini-3.5-flash"`
-- `backend/app/main.py` → Used to initialize `gemini_service`
-
-**Purpose:**
-- Real-time conversational AI responses
-- User questions & answers ("What languages do you support?")
-- Product recommendations
-- Natural language understanding
-
-**API Endpoint:**
-```
-POST https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent
-```
-
-**Example usage in backend:**
-```python
-# backend/app/main.py line 59-64
-gemini_service = get_gemini_service(
-    api_key=settings.gemini_api_key,
-    model_name=settings.gemini_model,  # ← gemini-3.5-flash
-    embedding_model=settings.gemini_embedding_model
-)
-```
-
-**Where it's called:**
-- `/api/assistant/stream` endpoint - Streams AI responses word-by-word
-- User asks question → Gemini generates natural language reply
+The two Gemini model IDs have different jobs: one writes chat replies, and the
+other was intended to support semantic product search. They are not two names
+for the same model.
 
 ---
 
-## 2️⃣ EMBEDDING MODEL (Vector Search)
+## 1. Shopping assistant chat - Gemini `gemini-3.5-flash`
 
-### **Model Name:** `models/text-embedding-004`
+### About the model
 
-**Location in code:**
-- `.env` → `GEMINI_EMBEDDING_MODEL=models/text-embedding-004`
-- `backend/app/config.py` → `gemini_embedding_model: str = "models/text-embedding-004"`
+This is the Gemini model ID set for the VoxNexa assistant. In plain language,
+it reads the user's message and generates a natural-language answer. Google
+currently handles requests for this ID through automatic provider-side
+routing; the model ID configured in this project remains `gemini-3.5-flash`.
 
-**Purpose:**
-- Convert text into vector embeddings (numbers)
-- RAG (Retrieval-Augmented Generation) - finding relevant product info
-- Semantic search - understanding meaning, not just keywords
+### What it does in VoxNexa
 
-**API Endpoint:**
-```
-POST https://generativelanguage.googleapis.com/v1beta/models/text-embedding-004:embedContent
-```
+When a customer asks the shopping assistant a question, the backend sends the
+message and shopping context to Gemini. Gemini generates the answer, and the
+frontend can display it or speak it aloud.
 
-**Example:**
-```
-Input:  "water bottle"
-Output: [0.123, -0.456, 0.789, ...] ← 768 numbers representing meaning
-```
+Examples include:
 
-**Where it's used:**
-- Product search with semantic understanding
-- Finding similar products
-- Context retrieval for AI responses
+- Answering a customer's question in a conversational way.
+- Responding to shopping requests that need natural-language understanding.
+- Producing the assistant's spoken-response text.
 
----
+Product matching, cart operations, and some other actions are handled by
+VoxNexa's own code; Gemini does not perform every action in the application.
 
-## 3️⃣ BROWSER SPEECH APIs (No External Model)
+### Why VoxNexa uses it
 
-### **Speech Recognition API** (Speech-to-Text)
-- **Provider:** Browser built-in (Chrome, Edge, Safari)
-- **Language:** `en-IN`, `kn-IN`, `hi-IN`, `ta-IN`, `te-IN`
-- **Purpose:** Convert user's voice → text
-- **Location:** `frontend/src/App.jsx` → `startListening()` function
+Customers can ask questions in their own words rather than choosing from a
+fixed list of commands. A chat model lets the assistant understand those
+questions and produce a relevant response. The project uses this model for
+chat, not for speech recognition.
 
-```javascript
-const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
-const recognition = new SpeechRecognition()
-recognition.lang = 'en-IN'  // Indian English
-```
+### Pricing
 
-### **Speech Synthesis API** (Text-to-Speech)
-- **Provider:** Browser built-in
-- **Language:** `en-IN`, `kn-IN`, `hi-IN`, `ta-IN`, `te-IN`
-- **Purpose:** Echo speaks responses back to user
-- **Location:** `frontend/src/App.jsx` → `speakWithBrowser()` function
+As checked on **November 27, 2026**, Google's API pricing has:
 
-```javascript
-const utt = new SpeechSynthesisUtterance(text)
-utt.lang = 'en-IN'
-window.speechSynthesis.speak(utt)
-```
+- **Free tier:** eligible use may have no token charge, subject to Google's
+  account eligibility and usage limits.
+- **Paid standard tier:** **$0.75 USD per 1 million input tokens** and
+  **$3.75 USD per 1 million output tokens** through December 31, 2026.
+
+Input tokens are the message and context sent to the model. Output tokens are
+the answer it generates. Prices can change, and actual cost depends on the
+account tier and how much the assistant is used. It is not accurate to promise
+that the service is always free.
 
 ---
 
-## 4️⃣ DATABASE (MongoDB)
+## 2. Product meaning search - `models/text-embedding-004`
 
-### **Model:** MongoDB (NoSQL Document Database)
-- **Version:** MongoDB 6.0+ (local instance)
-- **Connection:** `mongodb://localhost:27017`
-- **Database Name:** `voxnexa`
-- **Driver:** Motor (async Python MongoDB driver)
+### About the model
 
-**Location in code:**
-- `.env` → `MONGODB_URI=mongodb://localhost:27017`
-- `backend/app/db.py` → Motor AsyncIOMotorClient
-- `backend/app/config.py` → `echo_mongodb_db: str = "voxnexa"`
+An embedding model changes text into a list of numbers (a vector). Texts with
+similar meanings should have vectors that are close to each other. This lets a
+search find related products even when the words in the question are different
+from the product description.
 
-**Collections:**
-- `users` - User accounts
-- `products` - Product catalog
-- `carts` - Shopping carts
-- `orders` - Order history
-- `conversations` - Chat history
-- `rag_index` - Vector embeddings for search
+### What it was meant to do in VoxNexa
 
----
+The project has code to:
 
-## Configuration Files
+1. Turn product information into an embedding and save it in MongoDB.
+2. Turn a customer's search question into an embedding.
+3. Use similarity between the vectors to find relevant product information.
 
-### **1. `.env` file (Root directory)**
-```env
-GEMINI_MODEL=gemini-3.5-flash               ← CHAT MODEL
-GEMINI_EMBEDDING_MODEL=models/text-embedding-004  ← EMBEDDING MODEL
-GEMINI_API_KEY=AIza...                      ← Your API key
-MONGODB_URI=mongodb://localhost:27017       ← Database
-```
+This is called semantic search and is part of the project's RAG (Retrieval-
+Augmented Generation) service. The relevant code is in
+`backend/app/services/gemini_service.py` and
+`backend/app/services/rag_service.py`.
 
-### **2. `backend/app/config.py`**
-```python
-class Settings(BaseSettings):
-    gemini_model: str = "gemini-3.5-flash"
-    gemini_embedding_model: str = "models/text-embedding-004"
-    mongodb_uri: str = "mongodb://localhost:27017"
-```
+### Important status and pricing
 
-### **3. `backend/app/main.py` (Initialization)**
-```python
-gemini_service = get_gemini_service(
-    api_key=settings.gemini_api_key,
-    model_name=settings.gemini_model,        # gemini-3.5-flash
-    embedding_model=settings.gemini_embedding_model  # text-embedding-004
-)
-```
+VoxNexa still has `models/text-embedding-004` in its configuration, but Google
+shut this model down on **January 14, 2026**. That means it should be described
+as a **legacy configured model**, not as a working model the project currently
+uses successfully. There is no current price to quote for a shut-down model.
+
+Google lists `gemini-embedding-2` as a current replacement option. VoxNexa has
+**not** been changed to use it. If the project is migrated, Google's published
+standard-tier price for text input is **$0.20 USD per 1 million tokens**;
+free-tier use is subject to Google's limits.
+
+### Why the project has this model setting
+
+The setting and code were added to support meaning-based product search. The
+model shutdown happened after that integration was written, so the setting
+needs to be updated before new semantic embeddings can be relied on. The
+current chat assistant also contains regular product-search code; that is
+separate from the embedding/RAG feature.
 
 ---
 
-## Model Costs & Limits
+## 3. Voice features - browser APIs, not selected Gemini models
 
-### **Google Gemini 3.5 Flash**
-- **Cost:** ✅ **FREE forever** (up to 1500 requests/day)
-- **Rate Limit:** 15 RPM (requests per minute)
-- **Context Window:** 1M tokens input
-- **Output:** 8K tokens
+### Speech Recognition (voice to text)
 
-### **Text Embedding 004**
-- **Cost:** ✅ **FREE forever**
-- **Rate Limit:** 1500 requests/day
-- **Dimensions:** 768 (vector size)
+The frontend uses the browser's `SpeechRecognition` or
+`webkitSpeechRecognition` API to turn a customer's speech into text. VoxNexa
+does not select or name the underlying speech model; that depends on the
+browser and operating system.
 
-### **MongoDB**
-- **Cost:** ✅ **FREE** (local installation)
-- **Limit:** Only limited by your disk space
+### Speech Synthesis (text to voice)
 
-### **Browser Speech APIs**
-- **Cost:** ✅ **FREE** (no API key needed)
-- **Limit:** Unlimited (runs in browser)
+The frontend uses the browser's `speechSynthesis` API to read text aloud.
+VoxNexa does not select a separate model ID for this feature; available voices
+depend on the user's browser and operating system.
+
+These are browser features, not additional models configured through the
+VoxNexa Gemini API key.
 
 ---
 
-## Summary Table
+## Where the settings and calls are in the code
 
-| Component | Model/Version | Provider | Cost | Purpose |
-|-----------|--------------|----------|------|---------|
-| **Chat AI** | `gemini-3.5-flash` | Google Gemini | FREE | Conversational responses |
-| **Embeddings** | `text-embedding-004` | Google Gemini | FREE | Semantic search |
-| **Speech-to-Text** | Browser API | Chrome/Edge/Safari | FREE | Voice input |
-| **Text-to-Speech** | Browser API | Chrome/Edge/Safari | FREE | Voice output |
-| **Database** | MongoDB 6.0+ | MongoDB Inc. | FREE | Data storage |
+| Item | Project location |
+|---|---|
+| Chat model default: `gemini-3.5-flash` | `backend/app/config.py` |
+| Legacy embedding default: `models/text-embedding-004` | `backend/app/config.py` |
+| Gemini service initialization | `backend/app/main.py` |
+| Chat and embedding API calls | `backend/app/services/gemini_service.py` |
+| Product embeddings and semantic search | `backend/app/services/rag_service.py` |
+| Browser speech features | `frontend/src/App.jsx` |
 
----
+The root `.env` values or operating-system environment variables can override
+the code defaults. Gemini features also need a valid `GEMINI_API_KEY`.
 
-## How to Verify Models in Your Project
+## Simple explanation for a project presentation
 
-### **Check .env file:**
-```bash
-cat .env | grep GEMINI
-```
-Output:
-```
-GEMINI_MODEL=gemini-3.5-flash
-GEMINI_EMBEDDING_MODEL=models/text-embedding-004
-```
+> "VoxNexa uses Google Gemini `gemini-3.5-flash` for its shopping assistant's
+> chat responses. The project also has an older embedding-model setting for
+> semantic product search, but Google shut that model down, so that part needs
+> an update. Voice input and spoken replies use browser speech features."
 
-### **Check backend config:**
-```bash
-python -c "from backend.app.config import settings; print(f'Chat: {settings.gemini_model}'); print(f'Embedding: {settings.gemini_embedding_model}')"
-```
+## Official references
 
-### **Check running service:**
-1. Start backend: `cd backend && python -m uvicorn app.main:app --reload`
-2. Look for startup log: `✅ gemini_service initialized: gemini-3.5-flash`
-
----
-
-## Why These Models?
-
-1. **Gemini 3.5 Flash** - Fast, accurate, FREE, multilingual (supports 5 Indian languages)
-2. **Text Embedding 004** - Latest Google embedding model, high quality semantic understanding
-3. **Browser Speech APIs** - No server needed, works offline, privacy-first (voice stays in browser)
-4. **MongoDB** - Flexible schema, vector search capability, easy to scale
-
----
-
-## Tell Your Ma'am:
-
-**"We are using Google Gemini 3.5 Flash for AI chat and Text Embedding 004 for semantic search. Both are FREE models from Google. The voice features use the browser's built-in Speech Recognition and Speech Synthesis APIs (no external API needed). Database is MongoDB running locally."**
-
-✅ **All models are explicitly configured in `.env` and `backend/app/config.py`**
+- [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing)
+- [Gemini API model deprecations](https://ai.google.dev/gemini-api/docs/deprecations)
+- [Gemini Embeddings guide](https://ai.google.dev/gemini-api/docs/embeddings)
+- [Gemini Embedding 2 model and pricing](https://ai.google.dev/gemini-api/docs/models/gemini-embedding-2)

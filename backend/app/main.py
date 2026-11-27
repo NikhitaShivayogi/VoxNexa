@@ -302,7 +302,7 @@ async def admin_delete_product(product_id: str, _: dict = Depends(require_admin)
     return {"deleted": product_id}
 
 @app.get("/api/products")
-async def list_products(q: str = "", category: str | None = None, min_price: int = 0, max_price: int = 100000, min_rating: float = 0, sort: str = "popular", page: int = Query(1, ge=1), limit: int = Query(24, ge=1, le=1000)):
+async def list_products(q: str = "", category: str | None = None, min_price: int = 0, max_price: int | None = None, min_rating: float = 0, sort: str = "popular", page: int = Query(1, ge=1), limit: int = Query(24, ge=1, le=1000)):
     return await _search_products(q=q, category=category, min_price=min_price, max_price=max_price, min_rating=min_rating, sort=sort, page=int(page), limit=int(limit))
 
 def _clean_search_query(text: str) -> str:
@@ -325,18 +325,18 @@ def _normalize_product(doc: dict) -> dict:
     """Ensure every product has an 'id' field (fall back to string of _id)."""
     if not doc.get("id") and doc.get("_id"):
         doc["id"] = str(doc["_id"])
+    doc.setdefault("stock", 0)
     doc.pop("_id", None)
     return doc
 
-async def _search_products(q: str = "", category: str | None = None, min_price: int = 0, max_price: int = 100000, min_rating: float = 0, sort: str = "popular", page: int = 1, limit: int = 24):
+async def _search_products(q: str = "", category: str | None = None, min_price: int = 0, max_price: int | None = None, min_rating: float = 0, sort: str = "popular", page: int = 1, limit: int = 24):
     clean_q = _clean_search_query(q) if q else ""
     # Allow products that have no rating field OR rating >= min_rating
     rating_filter: dict[str, object] = {"$or": [{"rating": {"$exists": False}}, {"rating": {"$gte": min_rating}}]} if min_rating > 0 else {}
-    # Filter out out-of-stock products (stock must be > 0)
-    filters: dict[str, object] = {
-        "price": {"$gte": min_price, "$lte": max_price},
-        "stock": {"$gt": 0}  # Only show products with stock > 0
-    }
+    price_filter = {"$gte": min_price}
+    if max_price is not None:
+        price_filter["$lte"] = max_price
+    filters: dict[str, object] = {"price": price_filter}
     if rating_filter:
         filters.update(rating_filter)
     if category and category != "All":
@@ -345,37 +345,35 @@ async def _search_products(q: str = "", category: str | None = None, min_price: 
     items = []
     if clean_q:
         words = [re.escape(w) for w in clean_q.split() if len(w) > 1]
-        or_clauses = []
+        word_clauses = []
         for w in (words or [re.escape(clean_q)]):
-            or_clauses.extend([
+            word_clauses.append({"$or": [
                 {"name": {"$regex": w, "$options": "i"}},
                 {"brand": {"$regex": w, "$options": "i"}},
                 {"category": {"$regex": w, "$options": "i"}},
                 {"description": {"$regex": w, "$options": "i"}},
                 {"specs": {"$elemMatch": {"$regex": w, "$options": "i"}}},
-            ])
+            ]})
         # Use $and to avoid overwriting any existing $or in filters (e.g., rating_filter)
-        search_filters: dict[str, object] = filters.copy()
-        search_filters.pop("$or", None)  # Remove top-level $or; it will be in $and
         and_clauses: list[dict[str, object]] = [{k: v} for k, v in filters.items() if k != "$or"]
         if "$or" in filters:  # rating filter
             and_clauses.append({"$or": filters["$or"]})
-        and_clauses.append({"$or": or_clauses})
-        regex_filters: dict[str, object] = {"$and": and_clauses} if and_clauses else {"$or": or_clauses}
-        order = [("rating", -1), ("reviews", -1)] if sort == "popular" else [("price", 1 if sort == "price_asc" else -1)]
+        and_clauses.extend(word_clauses)
+        regex_filters: dict[str, object] = {"$and": and_clauses}
+        order = ([("rating", -1), ("reviews", -1)] if sort == "popular" else [("price", 1 if sort == "price_asc" else -1)]) + [("_id", 1)]
         cursor = collection("products").find(regex_filters).sort(order).skip((page - 1) * limit).limit(limit)
         items = [_normalize_product(p) async for p in cursor]
 
     if not items and clean_q:
         try:
             text_filters = {**filters, "$text": {"$search": clean_q}}
-            cursor = collection("products").find(text_filters).skip((page - 1) * limit).limit(limit)
+            cursor = collection("products").find(text_filters).sort("_id", 1).skip((page - 1) * limit).limit(limit)
             items = [_normalize_product(p) async for p in cursor]
         except Exception:
             pass
 
     if not items and not clean_q:
-        order = [("rating", -1), ("reviews", -1)] if sort == "popular" else [("price", 1 if sort == "price_asc" else -1)]
+        order = ([("rating", -1), ("reviews", -1)] if sort == "popular" else [("price", 1 if sort == "price_asc" else -1)]) + [("_id", 1)]
         cursor = collection("products").find(filters).sort(order).skip((page - 1) * limit).limit(limit)
         items = [_normalize_product(p) async for p in cursor]
 
@@ -495,11 +493,6 @@ async def assistant_stream(payload: AssistantRequest, user_id: str | None = Quer
         try:
             logging.info(f"🔵 Stream request: message='{payload.message}', page={payload.current_page}")
             
-            if not gemini_service:
-                logging.error("❌ gemini_service is None!")
-                yield f"data: {json.dumps({'type': 'error', 'error': 'AI service not configured'})}\n\n"
-                return
-            
             conversation_id = payload.conversation_id or str(uuid4())
             message = payload.message.strip()
             message_lower = message.lower()
@@ -542,7 +535,11 @@ async def assistant_stream(payload: AssistantRequest, user_id: str | None = Quer
             
             # Determine intent
             has_checkout_intent = any(keyword in message_lower for keyword in checkout_keywords)
-            has_search_intent = any(keyword in message_lower for keyword in search_keywords)
+            clean_query = _clean_search_query(message)
+            has_search_intent = (
+                any(keyword in message_lower for keyword in search_keywords)
+                or clean_query.casefold() != message_lower
+            )
             
             # Extract generic product mentions (things user might search for)
             # This matches any word that looks like a product name or category
@@ -559,10 +556,14 @@ async def assistant_stream(payload: AssistantRequest, user_id: str | None = Quer
             
             products_result = None
             if should_search:
-                clean_query = _clean_search_query(message)
                 if clean_query and len(clean_query) > 2:
                     logging.info(f"🔍 Product search: '{message}' → cleaned: '{clean_query}'")
                     products_result = await _search_products(q=clean_query)
+
+            if not gemini_service and not (products_result and products_result['items']):
+                logging.error("❌ gemini_service is None!")
+                yield f"data: {json.dumps({'type': 'error', 'error': 'AI service not configured'})}\n\n"
+                return
             
             # Get available categories for Gemini context
             categories_cursor = collection("products").distinct("category")
@@ -600,27 +601,31 @@ USER: {message}
 
 IMPORTANT: Respond in 2-3 short sentences. Keep responses conversational and clear. Do NOT use markdown symbols like asterisks (*) in responses."""
 
-            logging.info(f"🚀 Calling Gemini API...")
-            
             # Stream response from Gemini
             accumulated_text = ""
             chunk_count = 0
             max_response_length = 500  # Limit response to 500 characters
-            
-            async for text_chunk in gemini_service.stream_chat(system_prompt, message, context):
-                chunk_count += 1
-                # Clean the chunk to remove problematic characters
-                clean_chunk = text_chunk.replace('**', '').replace('*', '')  # Remove markdown asterisks
-                accumulated_text += clean_chunk
-                
-                # Don't exceed max length
-                if len(accumulated_text) > max_response_length:
-                    accumulated_text = accumulated_text[:max_response_length]
+
+            if products_result and products_result['items']:
+                count = len(products_result['items'])
+                noun = "product" if count == 1 else "products"
+                accumulated_text = f"I found {count} {noun} matching {products_result['clean_query']}."
+                chunk_count = 1
+                yield f"data: {json.dumps({'type': 'text', 'text': accumulated_text})}\n\n"
+            else:
+                logging.info("🚀 Calling Gemini API...")
+                async for text_chunk in gemini_service.stream_chat(system_prompt, message, context):
+                    chunk_count += 1
+                    clean_chunk = text_chunk.replace('**', '').replace('*', '')
+                    accumulated_text += clean_chunk
+
+                    if len(accumulated_text) > max_response_length:
+                        accumulated_text = accumulated_text[:max_response_length]
+                        yield f"data: {json.dumps({'type': 'text', 'text': clean_chunk})}\n\n"
+                        break
+
                     yield f"data: {json.dumps({'type': 'text', 'text': clean_chunk})}\n\n"
-                    break
-                
-                yield f"data: {json.dumps({'type': 'text', 'text': clean_chunk})}\n\n"
-                await asyncio.sleep(0.005)  # Reduced delay for faster streaming
+                    await asyncio.sleep(0.005)
             
             logging.info(f"✅ Streamed {chunk_count} chunks")
             
@@ -690,7 +695,7 @@ async def replace_cart(payload: dict, user_id: str = Query(...)):
 async def add_cart_item(payload: CartItemRequest, user_id: str = Query(...)):
     product = await collection("products").find_one({"id": payload.product_id}, {"_id": 0})
     if not product: raise HTTPException(404, "Product not found")
-    if product["stock"] < payload.quantity: raise HTTPException(409, "Not enough stock")
+    if product.get("stock", 0) < payload.quantity: raise HTTPException(409, "Not enough stock")
     await collection("carts").update_one({"user_id": user_id}, {"$setOnInsert": {"user_id": user_id}, "$push": {"items": {"product_id": product["id"], "quantity": payload.quantity}}}, upsert=True)
     return await get_cart(user_id)
 
@@ -839,6 +844,24 @@ async def admin_list_customers(
         user["last_order_date"] = user_orders[0]["created_at"] if user_orders else None
         
     return {"items": raw_users, "total": total, "page": page, "pages": max(1, (total + limit - 1) // limit)}
+
+@app.delete("/api/admin/customers/{customer_id}")
+async def admin_delete_customer(customer_id: str, _: dict = Depends(require_admin)):
+    users = collection("users")
+    customer = await users.find_one(
+        {"id": customer_id, "role": "customer"},
+        {"_id": 0, "email": 1}
+    )
+    if not customer:
+        raise HTTPException(404, "Customer not found")
+
+    deleted = await users.delete_one({"id": customer_id, "role": "customer"})
+    if not deleted.deleted_count:
+        raise HTTPException(404, "Customer not found")
+
+    await collection("carts").delete_one({"user_id": customer_id})
+    await collection("password_resets").delete_many({"email": customer["email"]})
+    return {"message": "Customer removed. Order history was retained."}
 
 @app.get("/api/admin/overview")
 async def admin_overview(_: dict = Depends(require_admin)):

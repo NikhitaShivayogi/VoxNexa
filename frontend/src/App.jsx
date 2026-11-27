@@ -17,6 +17,33 @@ import OrdersPage from './pages/OrdersPage'
 
 const API = import.meta.env.VITE_API_URL || ''
 
+async function fetchAllProducts(searchTerm = '') {
+  const products = []
+  let page = 1
+  let hasMore = true
+
+  while (hasMore) {
+    const params = new URLSearchParams({ page: String(page), limit: '1000' })
+    if (searchTerm.trim()) params.set('q', searchTerm.trim())
+
+    const response = await fetch(`${API}/api/products?${params}`)
+    if (!response.ok) {
+      throw new Error(`Failed to load products (HTTP ${response.status})`)
+    }
+
+    const data = await response.json()
+    if (!Array.isArray(data.items)) {
+      throw new Error('Product response did not contain an items list')
+    }
+
+    products.push(...data.items)
+    hasMore = Boolean(data.has_more) && data.items.length > 0
+    page += 1
+  }
+
+  return products
+}
+
 /* ── English-only UI text ── */
 const UI = {
   shop: 'Shop',
@@ -287,10 +314,11 @@ export default function App() {
   useEffect(()=>{ messagesEndRef.current?.scrollIntoView({behavior:'smooth'}) },[messages])
   /* load products */
   useEffect(()=>{
-    fetch(`${API}/api/products`)
-      .then(r=>r.ok?r.json():Promise.reject())
-      .then(d=>setProducts(d.items||[]))
-      .catch(()=>{})
+    let active = true
+    fetchAllProducts()
+      .then(items => { if (active) setProducts(items) })
+      .catch(error => console.error('Failed to load products:', error))
+    return () => { active = false }
   },[])
 
   /* load cart + orders on login */
@@ -582,13 +610,25 @@ export default function App() {
     }).catch(()=>{})
   }
 
+  function promptGuestSignIn(message) {
+    pushAI(message)
+    speakWithBrowser(message, () => startListening())
+    nav('login')
+  }
+
   function addToCart(product, shouldSpeak = true) {
-    if(!product) return
+    if(!product) return false
+    if(product.stock === 0) {
+      const message = `${product.name} is out of stock.`
+      pushAI(message)
+      speakWithBrowser(message, () => startListening())
+      return false
+    }
     if(!userRef.current) {
       setPendingProduct(product)
-      echoSay('You need an account to add items. I\'ll take you to sign in.')
-      nav('login')
-      return
+      setSelected(null)
+      promptGuestSignIn("You're browsing as a guest. Please sign in to buy this product. I'll take you to sign in now.")
+      return false
     }
     setCart(items=>{
       const next = items.some(i=>i.product.id===product.id)
@@ -603,6 +643,7 @@ export default function App() {
     if(shouldSpeak) {
       echoSay(`${product.name} added to your bag!`)
     }
+    return true
   }
 
   function updateQuantity(id,amt) {
@@ -1594,7 +1635,7 @@ export default function App() {
     // ═══════════════════════════════════════════════════════════════════
     
     // ── ADD TO CART ──
-    const isAddToCart = /\b(add\s+(?:this|it|that|option\s*[1-5]?|choice\s*[1-5]?|[1-5]|the\s+product)?\s*(?:to\s+(?:my\s+)?(?:cart|bag))?|add\s+to\s+(?:cart|bag)|i\s+like\s+this\s+product.*(?:add|cart|bag)|put\s+(?:this|it|that)\s+in\s+(?:my\s+)?(?:cart|bag)|yes\s*,?\s*(?:please\s*)?add\s+(?:it|this|that))\b/i.test(norm)
+    const isAddToCart = /\b(add\s+(?:this|it|that|option\s*[1-5]?|choice\s*[1-5]?|[1-5]|the\s+product)?\s*(?:to\s+(?:my\s+)?(?:cart|bag))?|add\s+to\s+(?:cart|bag)|i\s+like\s+this\s+product.*(?:add|cart|bag)|put\s+(?:this|it|that)\s+in\s+(?:my\s+)?(?:cart|bag)|yes\s*,?\s*(?:please\s*)?add\s+(?:it|this|that)|(?:buy|purchase)\s+(?:this|it|that|option\s*[1-5]?|choice\s*[1-5]?))\b/i.test(norm)
     if (isAddToCart) {
       console.log('✅ Add to cart command detected')
       let target = null
@@ -1654,15 +1695,13 @@ export default function App() {
 
     // ── CHECKOUT / PLACE ORDER ──
     // More flexible checkout command matching
-    const isCheckoutCommand = /\b(checkout|place\s+(?:my\s+)?order|complete\s+(?:my\s+)?(?:order|purchase)|proceed\s+to\s+checkout|pay|proceed\s+to\s+payment|payment|place\s+order|buy|want\s+to\s+buy|i\s+want\s+to\s+purchase|purchase|ready\s+to\s+checkout)\b/i.test(norm)
+    const isCheckoutCommand = /\b(checkout|place\s+(?:my\s+)?order|complete\s+(?:my\s+)?(?:order|purchase)|proceed\s+to\s+checkout|pay|proceed\s+to\s+payment|payment|ready\s+to\s+checkout)\b/i.test(norm)
     if(isCheckoutCommand) {
       console.log('✅ Explicit checkout command detected:', norm)
       console.log('🛒 Cart count:', cartCountRef.current, 'User logged in:', !!userRef.current)
       
       if(!userRef.current) { 
-        pushAI('Please sign in first to place an order.')
-        speakWithBrowser('Please sign in first to place an order.', () => startListening())
-        nav('login') 
+        promptGuestSignIn("You're browsing as a guest. Please sign in before placing an order. I'll take you to sign in now.")
         return 
       }
       if(!cartCountRef.current || cartCountRef.current === 0) { 
@@ -1961,16 +2000,15 @@ export default function App() {
       if (pageRef.current !== 'home') nav('home')
       
       // Fetch products from backend API
-      const response = await fetch(`${API}/api/products?q=${encodeURIComponent(searchTerm)}&limit=100`)
-      const data = await response.json()
+      const items = await fetchAllProducts(searchTerm)
       
-      if (data.items && data.items.length > 0) {
+      if (items.length > 0) {
         // Show search results
-        setSearchResults(data.items)
+        setSearchResults(items)
         setSearchQuery(searchTerm)
         setQuery(searchTerm)  // Fill search bar
-        setLastSpokenOptions(data.items)
-        setActiveProduct(data.items[0])
+        setLastSpokenOptions(items)
+        setActiveProduct(items[0])
         
         // Scroll to results
         setTimeout(() => {
@@ -1979,11 +2017,11 @@ export default function App() {
         }, 150)
         
         // Read products aloud for blind users
-        const productCount = data.items.length
+        const productCount = items.length
         let productSummary = `I found ${productCount} ${productCount === 1 ? 'product' : 'products'} for ${searchTerm}. `
         
         // Read first 5 products aloud
-        const productsToRead = data.items.slice(0, 5)
+        const productsToRead = items.slice(0, 5)
         productsToRead.forEach((product, index) => {
           const price = product.price ? `₹${product.price}` : 'price not available'
           productSummary += `Product ${index + 1}: ${product.name} by ${product.brand || 'unknown brand'}, ${price}. `
@@ -2884,7 +2922,7 @@ export default function App() {
                   <del>₹{(selected.original||selected.original_price)?.toLocaleString('en-IN')}</del>
                 </div>
                 <button className="primary-button full" onClick={()=>{ addToCart(selected); setSelected(null) }}>Add to bag <Plus size={15}/></button>
-                <button className="secondary-button full" onClick={()=>{ addToCart(selected); setSelected(null); nav('cart') }}>Buy now <ArrowRight size={15}/></button>
+                <button className="secondary-button full" onClick={()=>{ if(addToCart(selected)) nav('cart') }}>Buy now <ArrowRight size={15}/></button>
               </div>
             </div>
           </div>
@@ -3081,7 +3119,7 @@ export default function App() {
                     <del>₹{(selected.original||selected.original_price)?.toLocaleString('en-IN')}</del>
                   </div>
                   <button className="primary-button full" onClick={()=>{ addToCart(selected); setSelected(null) }}>Add to bag <Plus size={15}/></button>
-                  <button className="secondary-button full" onClick={()=>{ addToCart(selected); setSelected(null); nav('cart') }}>Buy now <ArrowRight size={15}/></button>
+                  <button className="secondary-button full" onClick={()=>{ if(addToCart(selected)) nav('cart') }}>Buy now <ArrowRight size={15}/></button>
                 </div>
               </div>
             </div>
