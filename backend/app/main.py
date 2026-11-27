@@ -318,11 +318,11 @@ def _clean_search_query(text: str) -> str:
         s = re.sub(r"^i\s+want\s+(?:search\s+for|shop\s+for|shop|buy|find|look\s+for|see|get)\s+", "", s)
     if s == text.lower().strip():  # If still no match, just remove "i want"
         s = re.sub(r"^i\s+want\s+", "", s)
-    # Then handle other common patterns
+    # Then handle other common patterns (longer patterns FIRST to match correctly)
     s = re.sub(
-        r"^(?:search\s+for|look\s+for|show\s+me|find\s+me|can\s+you\s+find|can\s+you\s+show\s+me|"
-        r"please\s+show\s+me|please\s+search\s+for|i\s+need|i\s+am\s+looking\s+for|"
-        r"do\s+you\s+have|i\s+would\s+like\s+to\s+(?:buy|find|see)|show\s+all|show)\s+(?:a\s+|an\s+|the\s+|some\s+)?",
+        r"^(?:can\s+you\s+find|can\s+you\s+show\s+me|please\s+show\s+me|please\s+search\s+for|"
+        r"search\s+for|look\s+for|show\s+me|i\s+am\s+looking\s+for|do\s+you\s+have|i\s+need|"
+        r"i\s+would\s+like\s+to\s+(?:buy|find|see)|find\s+me|find\s+for|show\s+all|show|find)\s+(?:a\s+|an\s+|the\s+|some\s+)?",
         "",
         s,
     )
