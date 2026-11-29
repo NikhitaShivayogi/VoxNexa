@@ -1809,19 +1809,56 @@ export default function App() {
        /\b(?:my\s+)?(cart|bag|shopping)$/i.test(norm) ||
        /^(?:cart|bag|shopping\s+(?:cart|bag))$/i.test(norm)) {
       console.log('✅ Show cart command detected:', norm)
-      nav('cart')
-      const bagMsg = `Opening your shopping bag. You have ${cartCountRef.current || 0} items.`
-      pushAI(bagMsg)
-      speakWithBrowser(bagMsg, () => startListening())
+      
+      // ✅ FIX 2: If already on cart page, just list items instead of saying "opening"
+      if (page === 'cart') {
+        // User is already on cart page, so just list the items without "opening" message
+        const itemCount = cartCountRef.current || 0
+        if (itemCount === 0) {
+          const emptyMsg = 'Your shopping bag is empty.'
+          pushAI(emptyMsg)
+          speakWithBrowser(emptyMsg, () => startListening())
+        } else {
+          // Build a summary of items in cart
+          let itemsSummary = `You have ${itemCount} item${itemCount === 1 ? '' : 's'} in your bag. `
+          
+          // Try to get item details if available
+          if (cartRef.current && cartRef.current.length > 0) {
+            const itemNames = cartRef.current
+              .slice(0, 3)  // List first 3 items
+              .map(item => `${item.product?.name}`)
+              .filter(Boolean)
+            
+            if (itemNames.length > 0) {
+              itemsSummary += `Including: ${itemNames.join(', ')}.`
+            }
+          }
+          
+          const total = cartRef.current.reduce((s, i) => s + ((i.product?.price) || 0) * i.quantity, 0)
+          if (total > 0) {
+            itemsSummary += ` Total: ₹${total.toLocaleString('en-IN')}.`
+          }
+          
+          pushAI(itemsSummary)
+          speakWithBrowser(itemsSummary, () => startListening())
+        }
+      } else {
+        // User is not on cart page, so navigate and announce
+        nav('cart')
+        const bagMsg = `Opening your shopping bag. You have ${cartCountRef.current || 0} items.`
+        pushAI(bagMsg)
+        speakWithBrowser(bagMsg, () => startListening())
+      }
       return
     }
 
     // ── CHECKOUT / PLACE ORDER ──
     // More flexible checkout command matching
-    const isCheckoutCommand = /\b(checkout|place\s+(?:my\s+)?order|complete\s+(?:my\s+)?(?:order|purchase)|proceed\s+to\s+checkout|pay|proceed\s+to\s+payment|payment|ready\s+to\s+checkout)\b/i.test(norm)
+    // ✅ FIX 3: Ensure checkout command is detected and responds properly
+    const isCheckoutCommand = /\b(checkout|place\s+(?:my\s+)?order|complete\s+(?:my\s+)?(?:order|purchase)|proceed\s+to\s+checkout|pay|proceed\s+to\s+payment|payment|ready\s+to\s+checkout|want\s+to\s+checkout|i\s+want\s+to\s+buy|buy\s+(?:now|this)|suck\s+out|check\s+out|cheque\s+out)\b/i.test(norm)
     if(isCheckoutCommand) {
       console.log('✅ Explicit checkout command detected:', norm)
-      console.log('🛒 Cart count:', cartCountRef.current, 'User logged in:', !!userRef.current)
+      console.log('🛒 Cart count:', cartCountRef.current, 'User logged in:', !!userRef.current, 'Current page:', pageRef.current)
       
       if(!userRef.current) { 
         promptGuestSignIn("You're browsing as a guest. Please sign in before placing an order. I'll take you to sign in now.")

@@ -638,6 +638,24 @@ async def assistant_stream(payload: AssistantRequest, user_id: str | None = Quer
             if not user_id:
                 login_context = "\n\nNOTE: User is GUEST. They can browse freely. Login required only for add-to-cart."
             
+            # ✅ FIX 1: Add cart items context to Gemini when on cart page or user asks about items
+            # This allows Gemini to understand "can you tell me about that" in cart context
+            cart_items_for_context = ""
+            if user_id:
+                cart = await collection("carts").find_one({"user_id": user_id})
+                if cart and cart.get("items"):
+                    cart_items_text = []
+                    total_price = 0
+                    for item in cart.get("items", []):
+                        product = await collection("products").find_one({"id": item.get("product_id")}, {"_id": 0, "name": 1, "price": 1, "description": 1})
+                        if product:
+                            qty = item.get("quantity", 1)
+                            price = product.get("price", 0)
+                            total_price += price * qty
+                            cart_items_text.append(f"- {product.get('name')} (qty: {qty}, ₹{price} each, description: {product.get('description', 'N/A')})")
+                    if cart_items_text:
+                        cart_items_for_context = "\n\nUSER'S CART:\n" + "\n".join(cart_items_text) + f"\nTotal: ₹{total_price}"
+            
             product_context = ""
             
             if should_search:
@@ -656,7 +674,7 @@ async def assistant_stream(payload: AssistantRequest, user_id: str | None = Quer
             
             system_prompt = f"""{ASSISTANT_SYSTEM}
 
-CURRENT PAGE: {context.get('current_page', 'home')}{cart_context}
+CURRENT PAGE: {context.get('current_page', 'home')}{cart_context}{cart_items_for_context}
 
 USER MESSAGE: {message}"""
 
