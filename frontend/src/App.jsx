@@ -327,43 +327,50 @@ export default function App() {
     
     const token = window.sessionStorage.getItem('voxnexa-token')
     const h = { Authorization:`Bearer ${token}` }
-    setOrdersLoading(true)
     
-    // Load cart + orders in parallel
-    Promise.all([
-      fetch(`${API}/api/cart?user_id=${encodeURIComponent(user.id)}`,   {headers:h})
-        .then(r => {
-          if (!r.ok) throw new Error(`Cart fetch failed: ${r.status}`)
-          return r.json()
-        })
-        .catch(err => {
-          console.error('Failed to load cart:', err)
-          return { user_id: user.id, items: [] }
-        }),
-      fetch(`${API}/api/orders?user_id=${encodeURIComponent(user.id)}`, {headers:h})
-        .then(r => {
-          if (!r.ok) throw new Error(`Orders fetch failed: ${r.status}`)
-          return r.json()
-        })
-        .catch(err => {
-          console.error('Failed to load orders:', err)
-          return { items: [] }
-        }),
-    ]).then(([cd,od])=>{
-      // ENRICH cart items immediately with product data
-      const cartItems = (cd.items || []).map(i => {
-        const foundProduct = products.find(p => p.id === i.product_id)
-        if (!foundProduct) {
-          console.warn(`⚠️ Product not found for cart item: ${i.product_id}`)
-          return null
-        }
-        return {product: foundProduct, quantity: i.quantity}
-      }).filter(Boolean) // Remove any null items
+    // ✅ PHASE 3: Defer cart loading by 500ms to let page settle after login
+    // This prevents heavy re-renders from interrupting speech synthesis
+    const loadTimer = setTimeout(() => {
+      setOrdersLoading(true)
       
-      console.log('📦 Loaded and enriched cart:', cartItems)
-      setCart(cartItems)
-      setOrders(od.items||[])
-    }).finally(()=>setOrdersLoading(false))
+      // Load cart + orders in parallel
+      Promise.all([
+        fetch(`${API}/api/cart?user_id=${encodeURIComponent(user.id)}`,   {headers:h})
+          .then(r => {
+            if (!r.ok) throw new Error(`Cart fetch failed: ${r.status}`)
+            return r.json()
+          })
+          .catch(err => {
+            console.error('Failed to load cart:', err)
+            return { user_id: user.id, items: [] }
+          }),
+        fetch(`${API}/api/orders?user_id=${encodeURIComponent(user.id)}`, {headers:h})
+          .then(r => {
+            if (!r.ok) throw new Error(`Orders fetch failed: ${r.status}`)
+            return r.json()
+          })
+          .catch(err => {
+            console.error('Failed to load orders:', err)
+            return { items: [] }
+          }),
+      ]).then(([cd,od])=>{
+        // ENRICH cart items immediately with product data
+        const cartItems = (cd.items || []).map(i => {
+          const foundProduct = products.find(p => p.id === i.product_id)
+          if (!foundProduct) {
+            console.warn(`⚠️ Product not found for cart item: ${i.product_id}`)
+            return null
+          }
+          return {product: foundProduct, quantity: i.quantity}
+        }).filter(Boolean) // Remove any null items
+        
+        console.log('📦 Loaded and enriched cart:', cartItems)
+        setCart(cartItems)
+        setOrders(od.items||[])
+      }).finally(()=>setOrdersLoading(false))
+    }, 500)  // ← 500ms delay gives speech time to start
+
+    return () => clearTimeout(loadTimer)
   },[user, products])
 
   /* auto-start voice on first load */
@@ -417,14 +424,19 @@ export default function App() {
   const pushAI   = useCallback(text=>{ setMessages(m=>[...m,{from:'ai',  text,id:Date.now()+Math.random()}]); setLastEchoMsg(text) },[])
   const pushUser = useCallback(text=>  setMessages(m=>[...m,{from:'user',text,id:Date.now()+Math.random()}]),[])
 
-  /* Fetch AI-generated welcome message */
+  /* Fetch AI-generated welcome message with 2-second timeout */
   async function fetchAIWelcome(userName, isNewUser) {
     try {
       const prompt = isNewUser 
         ? `Generate a warm, enthusiastic welcome message (max 2 sentences) for a new user named ${userName} who just registered at VoxNexa, a voice-powered shopping assistant. Make it exciting and mention they can shop by voice.`
         : `Generate a friendly welcome back message (max 2 sentences) for ${userName} who just logged into VoxNexa. Make it personal and encouraging.`
       
-      const response = await fetch(`${API}/api/assistant/stream?user_id=${encodeURIComponent(userRef.current?.id || '')}`, {
+      // ✅ TIMEOUT: If Gemini takes >2 seconds, fall back immediately
+      const timeoutPromise = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('Welcome message timeout')), 2000)
+      )
+
+      const fetchPromise = fetch(`${API}/api/assistant/stream?user_id=${encodeURIComponent(userRef.current?.id || '')}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -434,6 +446,8 @@ export default function App() {
           current_page: 'auth'
         }),
       })
+
+      const response = await Promise.race([fetchPromise, timeoutPromise])
 
       if (!response.ok) throw new Error('AI welcome failed')
 
@@ -464,7 +478,7 @@ export default function App() {
         ? `Welcome to VoxNexa, ${userName}! Your account is ready. Let's start shopping!`
         : `Welcome back, ${userName}! Ready to shop?`)
     } catch (error) {
-      console.error('AI welcome error:', error)
+      console.error('AI welcome error or timeout:', error)
       throw error
     }
   }
@@ -477,83 +491,93 @@ export default function App() {
 
   const speechQueueRef = useRef([])
   const speechInProgressRef = useRef(false)
+  const speechCompletedRef = useRef(false)
 
+  // ✅ PROMISE-BASED SPEECH SYNTHESIS: Returns Promise that resolves when speech completes
   function speakWithBrowser(text, onEnd) {
-    if(!text || !text.trim()) {
-      onEnd?.()
-      return
-    }
-
-    // Normalize text for better speech (fix email addresses)
-    let speakableText = text
-      .replace(/@/g, ' at ')           // bob@gmail.com → bob at gmail.com
-      .replace(/\.com/g, ' dot com')   // .com → dot com
-      .replace(/\.in/g, ' dot in')     // .in → dot in
-      .replace(/\.org/g, ' dot org')   // .org → dot org
-      .replace(/\.net/g, ' dot net')   // .net → dot net
-      .replace(/₹/g, ' rupees ')       // ₹ → rupees
-
-    const item = { text: speakableText, onEnd }
-
-    if (speechInProgressRef.current) {
-      speechQueueRef.current.push(item)
-      return
-    }
-
-    if(!('speechSynthesis' in window)) { 
-      onEnd?.()
-      return 
-    }
-    
-    speechInProgressRef.current = true
-    setVoiceStatus('speaking') // Show that Echo is speaking
-
-    // CRITICAL FIX: STOP speech recognition completely when Echo speaks
-    if (recognitionRef.current) {
-      console.log('🛑 Stopping mic before Echo speaks')
-      recognitionRef.current.stop()
-      recognitionRef.current = null
-      setListening(false)
-    }
-    
-    const targetLang = 'en-IN'  // English only
-    const utt = new SpeechSynthesisUtterance(speakableText)
-    utt.lang = targetLang
-    utt.rate = 0.92
-
-    const voices = window.speechSynthesis.getVoices()
-    if (voices.length) {
-      const prefix = targetLang.split('-')[0]
-      const match = voices.find(v => v.lang === targetLang) || voices.find(v => v.lang.startsWith(prefix) || v.lang.replace('_', '-').startsWith(prefix))
-      if (match) utt.voice = match
-    }
-
-    const finishCurrentSpeech = () => {
-      console.log('✅ VoxNexa finished speaking')
-      speechInProgressRef.current = false
-      setVoiceStatus('idle')
-      const next = speechQueueRef.current.shift()
-      if (next) {
-        console.log('📚 Continuing queued speech response')
-        speakWithBrowser(next.text, next.onEnd)
+    return new Promise((resolve) => {
+      if(!text || !text.trim()) {
+        onEnd?.()
+        resolve()
         return
       }
-      onEnd?.()
-      // DO NOT auto-restart mic - causes loops
-      console.log('⏸️ VoxNexa done - mic will restart manually via callback')
-    }
 
-    utt.onend = finishCurrentSpeech
-    
-    utt.onerror = () => {
-      console.log('❌ Echo speech error')
-      finishCurrentSpeech()
-    }
-    
-    // Store current utterance for interruption
-    window.currentUtterance = utt
-    console.log('🗣️ VoxNexa speaking:', speakableText.substring(0, 50) + '...')
-    window.speechSynthesis.speak(utt)
+      // Normalize text for better speech (fix email addresses)
+      let speakableText = text
+        .replace(/@/g, ' at ')           // bob@gmail.com → bob at gmail.com
+        .replace(/\.com/g, ' dot com')   // .com → dot com
+        .replace(/\.in/g, ' dot in')     // .in → dot in
+        .replace(/\.org/g, ' dot org')   // .org → dot org
+        .replace(/\.net/g, ' dot net')   // .net → dot net
+        .replace(/₹/g, ' rupees ')       // ₹ → rupees
+
+      const item = { text: speakableText, onEnd, resolve }
+
+      if (speechInProgressRef.current) {
+        console.log('📚 Queuing speech (already speaking)')
+        speechQueueRef.current.push(item)
+        return
+      }
+
+      if(!('speechSynthesis' in window)) { 
+        onEnd?.()
+        resolve()
+        return 
+      }
+      
+      speechInProgressRef.current = true
+      setVoiceStatus('speaking') // Show that Echo is speaking
+
+      // CRITICAL FIX: STOP speech recognition completely when Echo speaks
+      if (recognitionRef.current) {
+        console.log('🛑 Stopping mic before Echo speaks')
+        recognitionRef.current.stop()
+        recognitionRef.current = null
+        setListening(false)
+      }
+      
+      const targetLang = 'en-IN'  // English only
+      const utt = new SpeechSynthesisUtterance(speakableText)
+      utt.lang = targetLang
+      utt.rate = 0.92
+
+      const voices = window.speechSynthesis.getVoices()
+      if (voices.length) {
+        const prefix = targetLang.split('-')[0]
+        const match = voices.find(v => v.lang === targetLang) || voices.find(v => v.lang.startsWith(prefix) || v.lang.replace('_', '-').startsWith(prefix))
+        if (match) utt.voice = match
+      }
+
+      const finishCurrentSpeech = () => {
+        console.log('✅ VoxNexa finished speaking (marked as completed)')
+        speechCompletedRef.current = true  // ← CRITICAL: Mark completion
+        speechInProgressRef.current = false
+        setVoiceStatus('idle')
+        onEnd?.()
+        resolve()  // ← CRITICAL: Resolve Promise so awaiter continues
+
+        const next = speechQueueRef.current.shift()
+        if (next) {
+          console.log('📚 Continuing queued speech response')
+          speakWithBrowser(next.text, next.onEnd).then(() => next.resolve?.())
+          return
+        }
+        // DO NOT auto-restart mic - causes loops
+        console.log('⏸️ VoxNexa done - mic will restart manually via callback')
+      }
+
+      utt.onend = finishCurrentSpeech
+      
+      utt.onerror = () => {
+        console.log('❌ Echo speech error')
+        finishCurrentSpeech()
+      }
+      
+      // Store current utterance for interruption
+      window.currentUtterance = utt
+      console.log('🗣️ VoxNexa speaking:', speakableText.substring(0, 50) + '...')
+      window.speechSynthesis.speak(utt)
+    })
   }
   
   // Function to interrupt AI speech when user starts talking
@@ -737,21 +761,31 @@ export default function App() {
     try { d = JSON.parse(text) } catch { throw new Error('Server returned an invalid response. Please try again.') }
     if(!r.ok) throw new Error(d.detail || 'Registration failed')
     
+    // ✅ PHASE 2: Fetch welcome BEFORE finishing login
+    let welcomeMsg = null
+    try {
+      welcomeMsg = await fetchAIWelcome(d.user.name, true)
+      console.log('✅ Welcome message fetched before registration completed')
+    } catch (err) {
+      console.warn('Welcome fetch failed, will use fallback:', err.message)
+      welcomeMsg = null  // Will use fallback below
+    }
+
+    // ✅ NOW finish login
     finishLogin(d)
     nav('home')
     
-    // Registration success - first time user
-    // Fetch AI-generated welcome message
-    fetchAIWelcome(d.user.name, true)
-      .then(welcomeMsg => {
-        setTimeout(() => speakWithBrowser(welcomeMsg, () => startListening()), 300)
-        pushAI(welcomeMsg)
-      })
-      .catch(() => {
-        const fallback = `Welcome to VoxNexa, ${d.user.name}! Your account is ready. Let's start shopping - try saying "show me headphones" or "find notebooks".`
-        setTimeout(() => speakWithBrowser(fallback, () => startListening()), 300)
-        pushAI(fallback)
-      })
+    // ✅ PHASE 1: Use pre-fetched welcome or fallback, await speech completion
+    if (welcomeMsg) {
+      pushAI(welcomeMsg)
+      await speakWithBrowser(welcomeMsg)  // ← CRITICAL: Wait for speech to complete
+      startListening()  // Start mic AFTER speech is 100% done
+    } else {
+      const fallback = `Welcome to VoxNexa, ${d.user.name}! Your account is ready. Let's start shopping - try saying "show me headphones" or "find notebooks".`
+      pushAI(fallback)
+      await speakWithBrowser(fallback)  // ← CRITICAL: Wait for speech to complete
+      startListening()  // Start mic AFTER speech is 100% done
+    }
   }
 
   async function doLogin({email}) {
@@ -764,21 +798,35 @@ export default function App() {
       })
       const d = await r.json().catch(()=>({}))
       if(!r.ok || !d.token || !d.user) throw new Error(d.detail||'Email not found or login failed')
+      
+      // ✅ PHASE 2: Fetch welcome BEFORE finishing login, so it's ready when page loads
+      let welcomeMsg = null
+      try {
+        welcomeMsg = await fetchAIWelcome(d.user.name, false)
+        console.log('✅ Welcome message fetched before login completed')
+      } catch (err) {
+        console.warn('Welcome fetch failed, will use fallback:', err.message)
+        welcomeMsg = null  // Will use fallback below
+      }
+
+      // ✅ NOW finish login (this sets user state and navigates)
       finishLogin(d)
       nav('home')
       
-      // Login success - returning user
-      // Fetch AI-generated returning user welcome
-      fetchAIWelcome(d.user.name, false)
-        .then(welcomeMsg => {
-          speakWithBrowser(welcomeMsg, () => startListening())
-          pushAI(welcomeMsg)
-        })
-        .catch(() => {
-          const fallback = `Welcome back, ${d.user.name}! Great to see you again. Ready to discover something new? Say "search for headphones" or "show my cart".`
-          speakWithBrowser(fallback, () => startListening())
-          pushAI(fallback)
-        })
+      // ✅ PHASE 1: Use pre-fetched welcome or fallback, await speech completion
+      if (welcomeMsg) {
+        // We have the AI-generated welcome
+        pushAI(welcomeMsg)
+        await speakWithBrowser(welcomeMsg)  // ← CRITICAL: Wait for speech to complete
+        startListening()  // Start mic AFTER speech is 100% done
+      } else {
+        // Fallback to template
+        const fallback = `Welcome back, ${d.user.name}! Great to see you again. Ready to discover something new? Say "search for headphones" or "show my cart".`
+        pushAI(fallback)
+        await speakWithBrowser(fallback)  // ← CRITICAL: Wait for speech to complete
+        startListening()  // Start mic AFTER speech is 100% done
+      }
+      
       return d
     } catch (error) {
       nav('login')
@@ -2203,6 +2251,13 @@ export default function App() {
   function startListening() {
     if(!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
       pushAI('Voice recognition is not supported in your browser. Please use Chrome, Edge, or Safari.')
+      return
+    }
+
+    // ✅ PHASE 3: Verify speech is finished before starting mic
+    if (speechInProgressRef.current) {
+      console.log('⚠️ Speech still playing, deferring mic start')
+      setTimeout(() => startListening(), 100)
       return
     }
 
