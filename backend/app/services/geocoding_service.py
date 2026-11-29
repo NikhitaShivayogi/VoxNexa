@@ -57,7 +57,8 @@ class GeocodingService:
                     "format": "json",
                     "zoom": 18,  # Detail level
                     "addressdetails": 1,
-                    "accept-language": "en"
+                    "accept-language": "en",
+                    "language": "en"  # Force English language results
                 }
                 
                 response = await client.get(

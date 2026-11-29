@@ -641,6 +641,7 @@ async def assistant_stream(payload: AssistantRequest, user_id: str | None = Quer
             # ✅ FIX 1: Add cart items context to Gemini when on cart page or user asks about items
             # This allows Gemini to understand "can you tell me about that" in cart context
             cart_items_for_context = ""
+            cart_items_list = []  # Store cart items for direct response
             if user_id:
                 cart = await collection("carts").find_one({"user_id": user_id})
                 if cart and cart.get("items"):
@@ -652,9 +653,36 @@ async def assistant_stream(payload: AssistantRequest, user_id: str | None = Quer
                             qty = item.get("quantity", 1)
                             price = product.get("price", 0)
                             total_price += price * qty
-                            cart_items_text.append(f"- {product.get('name')} (qty: {qty}, ₹{price} each, description: {product.get('description', 'N/A')})")
+                            cart_items_list.append({"name": product.get('name'), "price": price, "quantity": qty})
+                            cart_items_text.append(f"- {product.get('name')} (qty: {qty}, ₹{price} each)")
                     if cart_items_text:
                         cart_items_for_context = "\n\nUSER'S CART:\n" + "\n".join(cart_items_text) + f"\nTotal: ₹{total_price}"
+            
+            # Check if user is asking about cart items while on cart page
+            is_asking_about_items = payload.current_page == 'cart' and any(word in message_lower for word in ['what', 'tell', 'show', 'items', 'have', 'in my', 'in the', 'cart', 'list', 'contents', 'details'])
+            
+            # If on cart page and asking about items, provide direct response with all items
+            if is_asking_about_items and cart_items_list and user_id:
+                items_response = []
+                total_price = 0
+                for item in cart_items_list:
+                    items_response.append(f"{item['name']} for ₹{item['price']}")
+                    total_price += item['price'] * item['quantity']
+                
+                reply = "You have " + " and ".join(items_response) + f". Total: ₹{total_price}"
+                accumulated_text = reply
+                yield f"data: {json.dumps({'type': 'text', 'text': reply})}\n\n"
+                yield f"data: {json.dumps({'type': 'done', 'conversation_id': conversation_id})}\n\n"
+                
+                # Save conversation
+                await collection("conversations").insert_one({
+                    "user_id": user_id,
+                    "role": "assistant",
+                    "content": accumulated_text,
+                    "conversation_id": conversation_id,
+                    "created_at": datetime.now(timezone.utc),
+                })
+                return
             
             product_context = ""
             
