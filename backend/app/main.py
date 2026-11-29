@@ -31,6 +31,7 @@ from .schemas import (
 )
 from .services.gemini_service import get_gemini_service
 from .services import get_rag_service
+from .services.geocoding_service import get_geocoding_service
 
 logger = logging.getLogger(__name__)
 
@@ -795,6 +796,53 @@ async def remove_cart_item(product_id: str, user_id: str = Query(..., descriptio
     )
     logger.info(f"Remove from cart result: matched={result.matched_count}, modified={result.modified_count}")
     return await get_cart(user_id)
+
+
+@app.post("/api/checkout/geocode")
+async def geocode_coordinates(payload: dict):
+    """
+    Reverse geocode GPS coordinates to readable address.
+    
+    Request body:
+    {
+        "latitude": 13.1740,
+        "longitude": 77.5373
+    }
+    
+    Response:
+    {
+        "address": "Full readable address",
+        "city": "Bangalore",
+        "state": "Karnataka",
+        "postal_code": "560066",
+        "country": "India",
+        "error": null
+    }
+    """
+    latitude = payload.get("latitude")
+    longitude = payload.get("longitude")
+    
+    if latitude is None or longitude is None:
+        raise HTTPException(400, "latitude and longitude are required")
+    
+    try:
+        latitude = float(latitude)
+        longitude = float(longitude)
+    except (ValueError, TypeError):
+        raise HTTPException(400, "latitude and longitude must be valid numbers")
+    
+    # Validate coordinate ranges
+    if not (-90 <= latitude <= 90) or not (-180 <= longitude <= 180):
+        raise HTTPException(400, "latitude must be between -90 and 90, longitude between -180 and 180")
+    
+    geocoding_service = get_geocoding_service()
+    result = await geocoding_service.reverse_geocode(latitude, longitude)
+    
+    if result.get("error"):
+        logger.warning(f"Geocoding error for {latitude}, {longitude}: {result['error']}")
+        raise HTTPException(503, f"Could not convert coordinates to address: {result['error']}")
+    
+    return result
 
 
 @app.post("/api/orders")

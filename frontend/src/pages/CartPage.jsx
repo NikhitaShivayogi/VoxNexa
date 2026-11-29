@@ -223,11 +223,31 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                           }
                           setLoading(true)
                           navigator.geolocation.getCurrentPosition(
-                            (position) => {
+                            async (position) => {
                               const { latitude, longitude } = position.coords
-                              setAddress(`Location: ${latitude.toFixed(4)}, ${longitude.toFixed(4)}`)
-                              setLoading(false)
-                              setCheckoutStep('payment')
+                              try {
+                                // Convert coordinates to readable address
+                                const response = await fetch('/api/checkout/geocode', {
+                                  method: 'POST',
+                                  headers: {'Content-Type': 'application/json'},
+                                  body: JSON.stringify({latitude, longitude})
+                                })
+                                
+                                if (!response.ok) {
+                                  const errorData = await response.json()
+                                  throw new Error(errorData.detail || 'Failed to convert location')
+                                }
+                                
+                                const geocoded = await response.json()
+                                // Format: "Address, City, State Postal"
+                                const readableAddress = geocoded.address || `${geocoded.city}, ${geocoded.state} ${geocoded.postal_code}`.trim()
+                                setAddress(readableAddress)
+                                setCheckoutStep('payment')
+                              } catch (err) {
+                                setError(`Location error: ${err.message || 'Could not convert GPS coordinates'}`)
+                              } finally {
+                                setLoading(false)
+                              }
                             },
                             () => {
                               setLoading(false)
