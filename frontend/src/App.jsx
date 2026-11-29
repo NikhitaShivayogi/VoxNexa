@@ -1825,13 +1825,26 @@ export default function App() {
         return 
       }
       
-      // Start checkout flow
+      // Start checkout flow - immediate response without blocking
       console.log('🚀 Starting checkout flow...')
-      pushAI('Starting checkout process...')
-      speakWithBrowser('Great! Let me help you complete your order.', () => {
-        console.log('✅ Starting flow checkout')
-        startFlow('checkout')
+      
+      // ✅ CRITICAL FIX: Immediately respond to user AND navigate (non-blocking)
+      pushAI('Starting checkout...')
+      
+      // ✅ Navigate immediately (triggers UI update)
+      nav('cart')
+      
+      // ✅ Speak response (fire and forget - doesn't block UI)
+      speakWithBrowser('Starting checkout...', () => {
+        console.log('✅ Speech complete')
       })
+      
+      // ✅ Start the flow AFTER navigation (200ms delay ensures cart page is loaded)
+      setTimeout(() => {
+        console.log('✅ Starting flow checkout after navigation')
+        startFlow('checkout', true)  // skipNav=true since we already navigated to cart
+      }, 200)
+      
       return
     }
 
