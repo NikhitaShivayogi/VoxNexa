@@ -792,40 +792,34 @@ export default function App() {
     try {
       // Normalize email like doRegister does
       const normalizedEmail = email.trim().toLowerCase()
-      const r = await fetch(`${API}/api/auth/login`,{
+      
+      // ✅ FIX: Add fetch timeout to prevent hanging indefinitely
+      const fetchWithTimeout = (url, options, timeout = 5000) => {
+        return Promise.race([
+          fetch(url, options),
+          new Promise((_, reject) => 
+            setTimeout(() => reject(new Error('Login request timeout')), timeout)
+          )
+        ])
+      }
+      
+      const r = await fetchWithTimeout(`${API}/api/auth/login`, {
         method:'POST', headers:{'Content-Type':'application/json'},
         body:JSON.stringify({email: normalizedEmail}),
-      })
+      }, 5000)
+      
       const d = await r.json().catch(()=>({}))
       if(!r.ok || !d.token || !d.user) throw new Error(d.detail||'Email not found or login failed')
       
-      // ✅ PHASE 2: Fetch welcome BEFORE finishing login, so it's ready when page loads
-      let welcomeMsg = null
-      try {
-        welcomeMsg = await fetchAIWelcome(d.user.name, false)
-        console.log('✅ Welcome message fetched before login completed')
-      } catch (err) {
-        console.warn('Welcome fetch failed, will use fallback:', err.message)
-        welcomeMsg = null  // Will use fallback below
-      }
-
-      // ✅ NOW finish login (this sets user state and navigates)
+      // ✅ Finish login IMMEDIATELY without waiting for AI welcome
       finishLogin(d)
       nav('home')
       
-      // ✅ PHASE 1: Use pre-fetched welcome or fallback, await speech completion
-      if (welcomeMsg) {
-        // We have the AI-generated welcome
-        pushAI(welcomeMsg)
-        await speakWithBrowser(welcomeMsg)  // ← CRITICAL: Wait for speech to complete
-        startListening()  // Start mic AFTER speech is 100% done
-      } else {
-        // Fallback to template
-        const fallback = `Welcome back, ${d.user.name}! Great to see you again. Ready to discover something new? Say "search for headphones" or "show my cart".`
-        pushAI(fallback)
-        await speakWithBrowser(fallback)  // ← CRITICAL: Wait for speech to complete
-        startListening()  // Start mic AFTER speech is 100% done
-      }
+      // ✅ Use simple welcome template, don't wait for AI during login
+      const fallback = `Welcome back, ${d.user.name}! Ready to shop? Try saying "show me headphones" or "find notebooks".`
+      pushAI(fallback)
+      await speakWithBrowser(fallback)  // ← Wait for speech to complete
+      startListening()  // Start mic AFTER speech is 100% done
       
       return d
     } catch (error) {
