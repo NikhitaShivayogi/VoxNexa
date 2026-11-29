@@ -818,8 +818,22 @@ export default function App() {
       // ✅ Use simple welcome template, don't wait for AI during login
       const fallback = `Welcome back, ${d.user.name}! Ready to shop? Try saying "show me headphones" or "find notebooks".`
       pushAI(fallback)
-      await speakWithBrowser(fallback)  // ← Wait for speech to complete
-      startListening()  // Start mic AFTER speech is 100% done
+      
+      // ✅ FIX: Add timeout to speech synthesis to prevent indefinite hang
+      // If browser speech API fails to invoke onend/onerror callbacks, don't block forever
+      try {
+        await Promise.race([
+          speakWithBrowser(fallback),
+          new Promise((_, reject) => 
+            setTimeout(() => reject(new Error('Speech synthesis timeout')), 5000)
+          )
+        ])
+      } catch (speechError) {
+        // Speech timed out or failed - continue anyway, don't block login
+        console.warn('Speech synthesis did not complete, continuing with login:', speechError.message)
+      }
+      
+      startListening()  // Start mic regardless of speech completion
       
       return d
     } catch (error) {
