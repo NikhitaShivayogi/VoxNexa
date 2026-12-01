@@ -806,51 +806,22 @@ async def assistant_stream(payload: AssistantRequest, user_id: str | None = Quer
                     product_context = f"\n\nPRODUCTS FOUND:\n{products_text}\n\nList these as shown above with 'I found X [product type] for you:' and ask if user wants details."
                     
                 elif products_result and not products_result['items']:
-                    # ✅ FIX 1: NO PRODUCTS FOUND - Return alternatives BEFORE Gemini call
-                    # Get top 3 products from stock to offer as alternatives
-                    alternatives = await _search_products(q="", category=None, limit=3)
-                    top_products = alternatives['items'][:3]
+                    # ✅ FIX: NO PRODUCTS FOUND - Return simple unavailable message
+                    # NO Gemini call, NO alternatives
+                    reply = f"Sorry, {clean_query} are not available right now. We will notify you when {clean_query} are back in stock."
+                    accumulated_text = reply
+                    yield f"data: {json.dumps({'type': 'text', 'text': reply})}\n\n"
+                    yield f"data: {json.dumps({'type': 'done', 'conversation_id': conversation_id})}\n\n"
                     
-                    if top_products:
-                        alt_names = ", ".join([p.get('name', 'Product') for p in top_products])
-                        reply = f"Sorry, {clean_query} are not available right now. Can I show you {alt_names} instead?"
-                        alt_product_list = []
-                        for p in top_products:
-                            p_copy = dict(p)
-                            if 'created_at' in p_copy and hasattr(p_copy['created_at'], 'isoformat'):
-                                p_copy['created_at'] = p_copy['created_at'].isoformat()
-                            alt_product_list.append(p_copy)
-                        
-                        accumulated_text = reply
-                        yield f"data: {json.dumps({'type': 'text', 'text': reply})}\n\n"
-                        yield f"data: {json.dumps({'type': 'products', 'products': alt_product_list, 'search_query': clean_query})}\n\n"
-                        yield f"data: {json.dumps({'type': 'done', 'conversation_id': conversation_id})}\n\n"
-                        
-                        # Save conversation
-                        await collection("conversations").insert_one({
-                            "user_id": user_id,
-                            "role": "assistant",
-                            "content": accumulated_text,
-                            "conversation_id": conversation_id,
-                            "created_at": datetime.now(timezone.utc),
-                        })
-                        return
-                    else:
-                        # No products in stock at all
-                        reply = f"Sorry, {clean_query} are not available right now."
-                        accumulated_text = reply
-                        yield f"data: {json.dumps({'type': 'text', 'text': reply})}\n\n"
-                        yield f"data: {json.dumps({'type': 'done', 'conversation_id': conversation_id})}\n\n"
-                        
-                        # Save conversation
-                        await collection("conversations").insert_one({
-                            "user_id": user_id,
-                            "role": "assistant",
-                            "content": accumulated_text,
-                            "conversation_id": conversation_id,
-                            "created_at": datetime.now(timezone.utc),
-                        })
-                        return
+                    # Save conversation
+                    await collection("conversations").insert_one({
+                        "user_id": user_id,
+                        "role": "assistant",
+                        "content": accumulated_text,
+                        "conversation_id": conversation_id,
+                        "created_at": datetime.now(timezone.utc),
+                    })
+                    return
             
             system_prompt = f"""{ASSISTANT_SYSTEM}
 
