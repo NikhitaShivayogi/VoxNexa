@@ -84,11 +84,14 @@ Respond naturally and conversationally in 1-2 sentences. If user asks "where am 
             
             # Stream the response word by word for natural feel
             if response.text:
+                # Log full response length before streaming (ensures complete response)
+                logger.info(f"Gemini response generated: {len(response.text)} characters, {len(response.text.split())} words")
                 words = response.text.split()
                 for i, word in enumerate(words):
                     yield word + (" " if i < len(words) - 1 else "")
                     await asyncio.sleep(0.01)  # 10ms between words - faster streaming
             else:
+                logger.warning("Gemini returned empty response")
                 yield "I couldn't generate a response."
                     
         except Exception as e:

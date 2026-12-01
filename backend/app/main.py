@@ -626,6 +626,26 @@ async def assistant_stream(payload: AssistantRequest, user_id: str | None = Quer
                     "price": product.get("price"),
                 })
             
+            # 5. Last search results/options (CRITICAL FOR OPTION RESOLUTION)
+            last_search_options_str = ""
+            if user_id:
+                last_conversation = await collection("conversations").find_one(
+                    {"user_id": user_id, "role": "assistant", "options": {"$exists": True, "$ne": []}},
+                    sort=[("created_at", -1)]
+                )
+                if last_conversation and last_conversation.get("options"):
+                    option_ids = last_conversation.get("options", [])
+                    if option_ids:
+                        last_search_options_str = "LAST SEARCH OPTIONS (reference when user says 'Option 1', 'Option 2', etc):\n"
+                        for idx, product_id in enumerate(option_ids[:5], 1):
+                            product = await collection("products").find_one(
+                                {"id": product_id},
+                                {"_id": 0, "name": 1, "brand": 1, "price": 1}
+                            )
+                            if product:
+                                last_search_options_str += f"Option {idx}: {product.get('name')} by {product.get('brand')} - ₹{product.get('price')}\n"
+                        last_search_options_str += "\n"
+            
             # Build context strings for system prompt
             cart_items_str = ""
             if cart_items:
@@ -657,6 +677,8 @@ CURRENT PAGE: {current_page}
 USER STATUS: {'Logged in' if user_context['is_logged_in'] else 'Guest'}
 {'USER: ' + user_context.get('user_name', '') if user_context.get('user_name') else ''}
 
+{last_search_options_str}
+
 {cart_items_str}
 
 {orders_str}
@@ -685,10 +707,10 @@ USER STATUS: {'Logged in' if user_context['is_logged_in'] else 'Guest'}
                 yield f"data: {json.dumps({'type': 'text', 'text': clean_chunk})}\n\n"
                 await asyncio.sleep(0.002)
             
-            logging.info(f"✅ Streamed {chunk_count} chunks")
-
+            logging.info(f"✅ Streamed {chunk_count} chunks, total response: {len(accumulated_text)} characters")
+            logging.info(f"📝 Final accumulated response: {accumulated_text[:200]}..." if len(accumulated_text) > 200 else f"📝 Final response: {accumulated_text}")
             
-            # Completion
+            # Completion - send AFTER all text is received
             yield f"data: {json.dumps({'type': 'done', 'conversation_id': conversation_id})}\n\n"
             
             # Save conversation
