@@ -685,6 +685,114 @@ async def assistant_stream(payload: AssistantRequest, user_id: str | None = Quer
                 })
                 return
             
+            # ✅ Issue 5: Handle order-related queries
+            order_keywords = ['order', 'status', 'track', 'deliver', 'shipping', 'recent', 'when', 'arrive', 'my order']
+            is_asking_about_orders = any(keyword in message_lower for keyword in order_keywords)
+            
+            if is_asking_about_orders and user_id:
+                orders = await collection("orders").find({"user_id": user_id}, {"_id": 0}).sort("created_at", -1).to_list(10)
+                
+                if orders:
+                    # Match specific order number if mentioned (e.g., "order 1" or "first order")
+                    order_number_match = re.search(r'\b(?:order\s+)?(\d+|one|two|three|four|five)\b', message_lower)
+                    order_index = 0
+                    
+                    if order_number_match:
+                        order_text = order_number_match.group(1)
+                        number_map = {'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5}
+                        if order_text in number_map:
+                            order_index = number_map[order_text] - 1
+                        else:
+                            try:
+                                order_index = int(order_text) - 1
+                            except:
+                                order_index = 0
+                    
+                    # Get the requested order or most recent
+                    if 'recent' in message_lower or 'latest' in message_lower:
+                        target_order = orders[0] if orders else None
+                    elif 'tell me about' in message_lower or order_number_match:
+                        target_order = orders[order_index] if order_index < len(orders) else (orders[0] if orders else None)
+                    elif 'when' in message_lower and 'arrive' in message_lower:
+                        target_order = orders[0]
+                    else:
+                        # Check if asking about all orders
+                        if 'all' in message_lower or len(orders) <= 3:
+                            # Summarize all orders
+                            orders_text = f"You have {len(orders)} order"
+                            orders_text += "s" if len(orders) != 1 else ""
+                            orders_text += ". "
+                            
+                            for idx, o in enumerate(orders[:5], 1):
+                                created = o.get('created_at')
+                                date_str = created.strftime('%d %B') if created else 'recently'
+                                status = o.get('status', 'Order placed')
+                                total = o.get('total_amount', 0)
+                                orders_text += f"Order {idx}: {o.get('order_number', 'Unknown')} from {date_str}. Status: {status}. Total: ₹{int(total)}. "
+                            
+                            reply = orders_text.strip()
+                            accumulated_text = reply
+                            yield f"data: {json.dumps({'type': 'text', 'text': reply})}\n\n"
+                            yield f"data: {json.dumps({'type': 'done', 'conversation_id': conversation_id})}\n\n"
+                            
+                            await collection("conversations").insert_one({
+                                "user_id": user_id,
+                                "role": "assistant",
+                                "content": accumulated_text,
+                                "conversation_id": conversation_id,
+                                "created_at": datetime.now(timezone.utc),
+                            })
+                            return
+                        target_order = orders[0] if orders else None
+                    
+                    if target_order:
+                        created = target_order.get('created_at')
+                        date_str = created.strftime('%d %B, %Y') if created else 'recently'
+                        status = target_order.get('status', 'Order placed')
+                        total = target_order.get('total_amount', 0)
+                        order_id = target_order.get('order_number', 'Unknown')
+                        
+                        # Build detailed response
+                        reply = f"Your order {order_id} was placed on {date_str}. Status: {status}. Total: ₹{int(total)}. "
+                        
+                        if 'when' in message_lower and 'arrive' in message_lower:
+                            if status == 'Delivered':
+                                reply += "This order has been delivered."
+                            elif status == 'Out for Delivery':
+                                reply += "Your order is out for delivery today."
+                            elif status == 'Shipped':
+                                reply += "Your order is on the way. It should arrive within 3-5 business days."
+                            else:
+                                reply += "Your order is being prepared and will be shipped soon."
+                        
+                        accumulated_text = reply
+                        yield f"data: {json.dumps({'type': 'text', 'text': reply})}\n\n"
+                        yield f"data: {json.dumps({'type': 'done', 'conversation_id': conversation_id})}\n\n"
+                        
+                        await collection("conversations").insert_one({
+                            "user_id": user_id,
+                            "role": "assistant",
+                            "content": accumulated_text,
+                            "conversation_id": conversation_id,
+                            "created_at": datetime.now(timezone.utc),
+                        })
+                        return
+                else:
+                    # No orders found
+                    reply = "You don't have any orders yet. Would you like to browse our products?"
+                    accumulated_text = reply
+                    yield f"data: {json.dumps({'type': 'text', 'text': reply})}\n\n"
+                    yield f"data: {json.dumps({'type': 'done', 'conversation_id': conversation_id})}\n\n"
+                    
+                    await collection("conversations").insert_one({
+                        "user_id": user_id,
+                        "role": "assistant",
+                        "content": accumulated_text,
+                        "conversation_id": conversation_id,
+                        "created_at": datetime.now(timezone.utc),
+                    })
+                    return
+            
             product_context = ""
             
             if should_search:
