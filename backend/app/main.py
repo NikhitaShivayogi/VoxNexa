@@ -539,7 +539,7 @@ async def assistant(payload: AssistantRequest, user_id: str | None = Query(None)
 
 @app.post("/api/assistant/stream")
 async def assistant_stream(payload: AssistantRequest, user_id: str | None = Query(None)):
-    """Real-time conversational AI using Gemini streaming with smart product detection"""
+    """Real-time conversational AI using Gemini with natural language understanding"""
     
     async def event_generator():
         try:
@@ -547,320 +547,146 @@ async def assistant_stream(payload: AssistantRequest, user_id: str | None = Quer
             
             conversation_id = payload.conversation_id or str(uuid4())
             message = payload.message.strip()
-            message_lower = message.lower()
             
             # Send typing indicator
             yield f"data: {json.dumps({'type': 'typing', 'typing': True})}\n\n"
             await asyncio.sleep(0.05)
             
-            # Build context
-            context = {
-                'current_page': payload.current_page or 'home',
-                'user_id': user_id,
-                'cart_count': 0,
-                'is_logged_in': bool(user_id),  # Track login status
-            }
-            
-            # Get user info if logged in
-            if user_id:
-                user = await collection("users").find_one({"id": user_id}, {"_id": 0, "name": 1, "email": 1})
-                if user:
-                    context['user_name'] = user.get('name', 'User')
-                    context['user_email'] = user.get('email', '')
-                
-                # Get cart count
-                cart = await collection("carts").find_one({"user_id": user_id})
-                if cart:
-                    context['cart_count'] = sum(item.get('quantity', 1) for item in cart.get('items', []))
-            
-            # Smart product search detection
-            # SEARCH intent keywords: "I want to buy X", "show me X", "find X", etc.
-            # These indicate the user is looking for specific products
-            search_keywords = ['show', 'find', 'search', 'looking for', 'want to buy', 'want to get', 
-                             'want to purchase', 'need', 'show me', 'find me', 'can you find', 'do you have']
-            
-            # CHECKOUT intent keywords: "add to cart", "yes buy", "complete order", etc.
-            # These indicate the user wants to perform an action on existing product(s)
-            checkout_keywords = ['add to', 'add this', 'yes buy', 'yes purchase', 'complete', 'confirm', 
-                               'checkout', 'purchase this', 'buy it', 'buy this', 'buy option', 'option 1', 
-                               'option 2', 'option 3', 'option 4', 'option 5']
-            
-            # Determine intent
-            has_checkout_intent = any(keyword in message_lower for keyword in checkout_keywords)
-            clean_query = _clean_search_query(message)
-            has_search_intent = (
-                any(keyword in message_lower for keyword in search_keywords)
-                or clean_query.casefold() != message_lower
-            )
-            
-            # Extract generic product mentions (things user might search for)
-            # This matches any word that looks like a product name or category
-            product_keywords = ['book', 'notebook', 'laptop', 'phone', 'headphone', 'stick', 'walking stick',
-                              'shirt', 'shoe', 'pen', 'bottle', 'bag', 'watch', 'electronics', 'clothing',
-                              'product', 'item', 'thing']
-            has_product_mention = any(keyword in message_lower for keyword in product_keywords)
-            
-            # Search logic:
-            # - If explicit search intent keywords + any product mention = SEARCH
-            # - If ANY product mention without checkout intent = SEARCH (user is looking for products)
-            # - If checkout keywords present = NOT search (handle in cart logic)
-            should_search = (has_search_intent or has_product_mention) and not has_checkout_intent
-            
-            products_result = None
-            if should_search:
-                if clean_query and len(clean_query) > 2:
-                    logging.info(f"🔍 Product search: '{message}' → cleaned: '{clean_query}'")
-                    products_result = await _search_products(q=clean_query)
-
             if not gemini_service:
                 logging.error("❌ gemini_service is None!")
                 yield f"data: {json.dumps({'type': 'error', 'error': 'AI service not configured'})}\n\n"
                 return
             
-            # Get available categories for Gemini context (cached/simplified)
-            categories_text = "Electronics, Books, Personal Care"
+            # ═══════════════════════════════════════════════════════════════════════════════
+            # BUILD COMPREHENSIVE CONTEXT FOR GEMINI
+            # ═══════════════════════════════════════════════════════════════════════════════
             
-            # Get cart items if on cart page
-            cart_context = ""
-            if payload.current_page == 'cart' and user_id:
-                cart = await collection("carts").find_one({"user_id": user_id})
-                if cart and cart.get("items"):
-                    cart_items_text = []
-                    for item in cart.get("items", []):
-                        product = await collection("products").find_one({"id": item.get("product_id")}, {"_id": 0, "name": 1, "price": 1})
-                        if product:
-                            qty = item.get("quantity", 1)
-                            cart_items_text.append(f"- {product.get('name')} (qty: {qty}, ₹{product.get('price', 0)})")
-                    if cart_items_text:
-                        cart_context = f"\n\nCART ITEMS:\n" + "\n".join(cart_items_text) + "\n\nIf user says 'buy that' or 'checkout', they want to proceed with order. Ask for delivery address."
+            # 1. User information
+            user_context = {
+                'is_logged_in': bool(user_id),
+                'user_id': user_id,
+            }
             
-            # Build login context (simple)
-            login_context = ""
-            if not user_id:
-                login_context = "\n\nNOTE: User is GUEST. They can browse freely. Login required only for add-to-cart."
+            if user_id:
+                user = await collection("users").find_one({"id": user_id}, {"_id": 0, "name": 1, "email": 1})
+                if user:
+                    user_context['user_name'] = user.get('name', 'User')
+                    user_context['user_email'] = user.get('email', '')
             
-            # ✅ FIX 1: Add cart items context to Gemini when on cart page or user asks about items
-            # This allows Gemini to understand "can you tell me about that" in cart context
-            cart_items_for_context = ""
-            cart_items_list = []  # Store cart items for direct response
+            # 2. Cart information
+            cart_items = []
+            cart_total = 0
+            cart_count = 0
+            
             if user_id:
                 cart = await collection("carts").find_one({"user_id": user_id})
                 if cart and cart.get("items"):
-                    cart_items_text = []
-                    total_price = 0
                     for item in cart.get("items", []):
-                        product = await collection("products").find_one({"id": item.get("product_id")}, {"_id": 0, "name": 1, "price": 1, "description": 1})
+                        product = await collection("products").find_one(
+                            {"id": item.get("product_id")},
+                            {"_id": 0, "id": 1, "name": 1, "price": 1, "brand": 1}
+                        )
                         if product:
                             qty = item.get("quantity", 1)
                             price = product.get("price", 0)
-                            total_price += price * qty
-                            cart_items_list.append({"name": product.get('name'), "price": price, "quantity": qty})
-                            cart_items_text.append(f"- {product.get('name')} (qty: {qty}, ₹{price} each)")
-                    if cart_items_text:
-                        cart_items_for_context = "\n\nUSER'S CART:\n" + "\n".join(cart_items_text) + f"\nTotal: ₹{total_price}"
-            
-            # Check if user is asking about cart items while on cart page
-            is_asking_about_items = payload.current_page == 'cart' and any(word in message_lower for word in ['what', 'tell', 'show', 'items', 'have', 'in my', 'in the', 'cart', 'list', 'contents', 'details'])
-            
-            # If on cart page and asking about items, provide direct response with all items
-            if is_asking_about_items and cart_items_list and user_id:
-                items_response = []
-                total_price = 0
-                for item in cart_items_list:
-                    items_response.append(f"{item['name']} for ₹{item['price']}")
-                    total_price += item['price'] * item['quantity']
-                
-                reply = "You have " + " and ".join(items_response) + f". Total: ₹{total_price}"
-                accumulated_text = reply
-                yield f"data: {json.dumps({'type': 'text', 'text': reply})}\n\n"
-                yield f"data: {json.dumps({'type': 'done', 'conversation_id': conversation_id})}\n\n"
-                
-                # Save conversation
-                await collection("conversations").insert_one({
-                    "user_id": user_id,
-                    "role": "assistant",
-                    "content": accumulated_text,
-                    "conversation_id": conversation_id,
-                    "created_at": datetime.now(timezone.utc),
-                })
-                return
-            
-            # ✅ Issue 5: Handle order-related queries
-            order_keywords = ['order', 'status', 'track', 'deliver', 'shipping', 'recent', 'when', 'arrive', 'my order']
-            is_asking_about_orders = any(keyword in message_lower for keyword in order_keywords)
-            
-            if is_asking_about_orders and user_id:
-                orders = await collection("orders").find({"user_id": user_id}, {"_id": 0}).sort("created_at", -1).to_list(10)
-                
-                if orders:
-                    # Match specific order number if mentioned (e.g., "order 1" or "first order")
-                    order_number_match = re.search(r'\b(?:order\s+)?(\d+|one|two|three|four|five)\b', message_lower)
-                    order_index = 0
-                    
-                    if order_number_match:
-                        order_text = order_number_match.group(1)
-                        number_map = {'one': 1, 'two': 2, 'three': 3, 'four': 4, 'five': 5}
-                        if order_text in number_map:
-                            order_index = number_map[order_text] - 1
-                        else:
-                            try:
-                                order_index = int(order_text) - 1
-                            except:
-                                order_index = 0
-                    
-                    # Get the requested order or most recent
-                    if 'recent' in message_lower or 'latest' in message_lower:
-                        target_order = orders[0] if orders else None
-                    elif 'tell me about' in message_lower or order_number_match:
-                        target_order = orders[order_index] if order_index < len(orders) else (orders[0] if orders else None)
-                    elif 'when' in message_lower and 'arrive' in message_lower:
-                        target_order = orders[0]
-                    else:
-                        # Check if asking about all orders
-                        if 'all' in message_lower or len(orders) <= 3:
-                            # Summarize all orders
-                            orders_text = f"You have {len(orders)} order"
-                            orders_text += "s" if len(orders) != 1 else ""
-                            orders_text += ". "
-                            
-                            for idx, o in enumerate(orders[:5], 1):
-                                created = o.get('created_at')
-                                date_str = created.strftime('%d %B') if created else 'recently'
-                                status = o.get('status', 'Order placed')
-                                total = o.get('total_amount', 0)
-                                orders_text += f"Order {idx}: {o.get('order_number', 'Unknown')} from {date_str}. Status: {status}. Total: ₹{int(total)}. "
-                            
-                            reply = orders_text.strip()
-                            accumulated_text = reply
-                            yield f"data: {json.dumps({'type': 'text', 'text': reply})}\n\n"
-                            yield f"data: {json.dumps({'type': 'done', 'conversation_id': conversation_id})}\n\n"
-                            
-                            await collection("conversations").insert_one({
-                                "user_id": user_id,
-                                "role": "assistant",
-                                "content": accumulated_text,
-                                "conversation_id": conversation_id,
-                                "created_at": datetime.now(timezone.utc),
+                            item_total = price * qty
+                            cart_total += item_total
+                            cart_count += qty
+                            cart_items.append({
+                                "name": product.get("name"),
+                                "brand": product.get("brand"),
+                                "price": price,
+                                "quantity": qty,
+                                "total": item_total,
                             })
-                            return
-                        target_order = orders[0] if orders else None
-                    
-                    if target_order:
-                        created = target_order.get('created_at')
-                        date_str = created.strftime('%d %B, %Y') if created else 'recently'
-                        status = target_order.get('status', 'Order placed')
-                        total = target_order.get('total_amount', 0)
-                        order_id = target_order.get('order_number', 'Unknown')
-                        
-                        # Build detailed response
-                        reply = f"Your order {order_id} was placed on {date_str}. Status: {status}. Total: ₹{int(total)}. "
-                        
-                        if 'when' in message_lower and 'arrive' in message_lower:
-                            if status == 'Delivered':
-                                reply += "This order has been delivered."
-                            elif status == 'Out for Delivery':
-                                reply += "Your order is out for delivery today."
-                            elif status == 'Shipped':
-                                reply += "Your order is on the way. It should arrive within 3-5 business days."
-                            else:
-                                reply += "Your order is being prepared and will be shipped soon."
-                        
-                        accumulated_text = reply
-                        yield f"data: {json.dumps({'type': 'text', 'text': reply})}\n\n"
-                        yield f"data: {json.dumps({'type': 'done', 'conversation_id': conversation_id})}\n\n"
-                        
-                        await collection("conversations").insert_one({
-                            "user_id": user_id,
-                            "role": "assistant",
-                            "content": accumulated_text,
-                            "conversation_id": conversation_id,
-                            "created_at": datetime.now(timezone.utc),
-                        })
-                        return
-                else:
-                    # No orders found
-                    reply = "You don't have any orders yet. Would you like to browse our products?"
-                    accumulated_text = reply
-                    yield f"data: {json.dumps({'type': 'text', 'text': reply})}\n\n"
-                    yield f"data: {json.dumps({'type': 'done', 'conversation_id': conversation_id})}\n\n"
-                    
-                    await collection("conversations").insert_one({
-                        "user_id": user_id,
-                        "role": "assistant",
-                        "content": accumulated_text,
-                        "conversation_id": conversation_id,
-                        "created_at": datetime.now(timezone.utc),
+            
+            # 3. Order information
+            recent_orders = []
+            if user_id:
+                orders = await collection("orders").find({"user_id": user_id}, {"_id": 0}).sort("created_at", -1).to_list(5)
+                for order in orders:
+                    recent_orders.append({
+                        "order_number": order.get("order_number"),
+                        "status": order.get("status"),
+                        "total_amount": order.get("total_amount"),
+                        "created_at": order.get("created_at").isoformat() if order.get("created_at") else None,
                     })
-                    return
             
-            product_context = ""
+            # 4. Available products (sample for context)
+            available_products = []
+            products_cursor = collection("products").find(
+                {"stock": {"$gt": 0}},
+                {"_id": 0, "id": 1, "name": 1, "brand": 1, "category": 1, "price": 1}
+            ).limit(15)
+            async for product in products_cursor:
+                available_products.append({
+                    "name": product.get("name"),
+                    "brand": product.get("brand"),
+                    "category": product.get("category"),
+                    "price": product.get("price"),
+                })
             
-            if should_search:
-                if products_result and products_result['items']:
-                    # Build product list for Gemini to reference
-                    products_list = []
-                    for idx, product in enumerate(products_result['items'][:5], 1):
-                        products_list.append(f"Option {idx}: {product.get('name')} by {product.get('brand')} - ₹{product.get('price', 0)}")
-                    
-                    products_text = "\n".join(products_list)
-                    product_context = f"\n\nPRODUCTS FOUND:\n{products_text}\n\nList these as shown above with 'I found X [product type] for you:' and ask if user wants details."
-                    
-                elif products_result and not products_result['items']:
-                    # ✅ FIX: NO PRODUCTS FOUND - Return simple unavailable message
-                    # NO Gemini call, NO alternatives
-                    reply = f"Sorry, {clean_query} are not available right now. We will notify you when {clean_query} are back in stock."
-                    accumulated_text = reply
-                    yield f"data: {json.dumps({'type': 'text', 'text': reply})}\n\n"
-                    yield f"data: {json.dumps({'type': 'done', 'conversation_id': conversation_id})}\n\n"
-                    
-                    # Save conversation
-                    await collection("conversations").insert_one({
-                        "user_id": user_id,
-                        "role": "assistant",
-                        "content": accumulated_text,
-                        "conversation_id": conversation_id,
-                        "created_at": datetime.now(timezone.utc),
-                    })
-                    return
+            # Build context strings for system prompt
+            cart_items_str = ""
+            if cart_items:
+                cart_items_str = "ITEMS IN CART:\n"
+                for item in cart_items:
+                    cart_items_str += f"- {item['name']} by {item['brand']}: ₹{item['price']} × {item['quantity']} = ₹{item['total']}\n"
+                cart_items_str += f"Cart Total: ₹{cart_total}\n\n"
             
+            orders_str = ""
+            if recent_orders:
+                orders_str = "RECENT ORDERS:\n"
+                for order in recent_orders[:3]:
+                    orders_str += f"- {order['order_number']}: Status {order['status']}, ₹{order['total_amount']}\n"
+                orders_str += "\n"
+            
+            products_str = "AVAILABLE PRODUCTS:\n"
+            for product in available_products[:8]:
+                products_str += f"- {product['name']} by {product['brand']} (₹{product['price']}) [{product['category']}]\n"
+            
+            # Build full system prompt with context
+            current_page = payload.current_page or 'home'
             system_prompt = f"""{ASSISTANT_SYSTEM}
 
-CURRENT PAGE: {context.get('current_page', 'home')}{cart_context}{cart_items_for_context}
+═══════════════════════════════════════════════════════════════════════════════
+CONTEXT
+═══════════════════════════════════════════════════════════════════════════════
 
-USER MESSAGE: {message}"""
+CURRENT PAGE: {current_page}
+USER STATUS: {'Logged in' if user_context['is_logged_in'] else 'Guest'}
+{'USER: ' + user_context.get('user_name', '') if user_context.get('user_name') else ''}
 
-            # Stream response from Gemini
+{cart_items_str}
+
+{orders_str}
+
+{products_str}
+
+═══════════════════════════════════════════════════════════════════════════════
+"""
+            
+            # Stream response from Gemini - let it handle ALL intent naturally
+            logging.info("🚀 Calling Gemini API with comprehensive context...")
             accumulated_text = ""
             chunk_count = 0
-
-            if products_result and products_result['items']:
-                count = len(products_result['items'])
-                noun = "product" if count == 1 else "products"
-                accumulated_text = f"I found {count} {noun} matching {products_result['clean_query']}."
-                chunk_count = 1
-                yield f"data: {json.dumps({'type': 'text', 'text': accumulated_text})}\n\n"
-            else:
-                logging.info("🚀 Calling Gemini API...")
-                async for text_chunk in gemini_service.stream_chat(system_prompt, message, context):
-                    chunk_count += 1
-                    clean_chunk = text_chunk.replace('**', '').replace('*', '')
-                    accumulated_text += clean_chunk
-                    yield f"data: {json.dumps({'type': 'text', 'text': clean_chunk})}\n\n"
-                    await asyncio.sleep(0.002)  # Reduced delay for faster streaming
+            
+            context_obj = {
+                'current_page': current_page,
+                'user_id': user_id,
+                'cart_count': cart_count,
+                'is_logged_in': user_context['is_logged_in'],
+            }
+            
+            async for text_chunk in gemini_service.stream_chat(system_prompt, message, context_obj):
+                chunk_count += 1
+                clean_chunk = text_chunk.replace('**', '').replace('*', '')
+                accumulated_text += clean_chunk
+                yield f"data: {json.dumps({'type': 'text', 'text': clean_chunk})}\n\n"
+                await asyncio.sleep(0.002)
             
             logging.info(f"✅ Streamed {chunk_count} chunks")
-            
-            # Send products if we found any
-            if products_result and products_result['items']:
-                products_serializable = []
-                for p in products_result['items'][:5]:
-                    p_copy = dict(p)
-                    if 'created_at' in p_copy and hasattr(p_copy['created_at'], 'isoformat'):
-                        p_copy['created_at'] = p_copy['created_at'].isoformat()
-                    products_serializable.append(p_copy)
-                
-                logging.info(f"📦 Sending {len(products_serializable)} products to frontend")
-                yield f"data: {json.dumps({'type': 'products', 'products': products_serializable, 'search_query': products_result.get('clean_query', message)})}\n\n"
+
             
             # Completion
             yield f"data: {json.dumps({'type': 'done', 'conversation_id': conversation_id})}\n\n"
@@ -876,11 +702,7 @@ USER MESSAGE: {message}"""
             
         except Exception as e:
             logging.error(f"❌ Streaming error: {e}", exc_info=True)
-            # Provide a helpful error message based on the situation
-            if should_search and products_result is not None and not products_result['items']:
-                error_msg = f"I couldn't find any {clean_query} in our store right now. Would you like to browse our other categories like {categories_text.split(',')[0]}?"
-            else:
-                error_msg = "I'm having trouble connecting to the AI service. Please try again in a moment."
+            error_msg = "I'm having trouble connecting to the AI service. Please try again in a moment."
             yield f"data: {json.dumps({'type': 'text', 'text': error_msg})}\n\n"
             yield f"data: {json.dumps({'type': 'done'})}\n\n"
     

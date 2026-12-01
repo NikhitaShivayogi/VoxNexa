@@ -1,0 +1,11 @@
+{
+  "verdict": "CHANGES_REQUESTED",
+  "findings": [
+    "Voice announcement not refreshed on return — The useRef flag is set once and never reset. Users who navigate away and return won't hear updated order information if orders have been added or status changed.",
+    "Loose keyword matching may intercept non-order queries — Backend checks for order keywords before passing to Gemini, risking misroute of queries like 'When did you create that?' or 'Track record of sales'.",
+    "Global speechSynthesis.cancel() affects all announcements — Rapid clicks on the Listen button will cut off a previous announcement mid-sentence rather than queueing or waiting.",
+    "Empty state announcement may not reach all users — When orders are empty, the announcedRef condition prevents empty-state announcement from playing on page load. Only the manual Listen button speaks it.",
+    "Order index parsing is brittle and silent — The backend regex doesn't handle ordinal numbers ('first', '1st', '2nd') and silently defaults to index 0 on failure, returning the most recent order with no indication of misunderstanding."
+  ],
+  "reviewDoc": "d:\\Project\\VOXNexa\\.agents\\tasks\\fix-critical\\review-orders.md"
+}
