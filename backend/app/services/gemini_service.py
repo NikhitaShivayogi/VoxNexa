@@ -77,7 +77,7 @@ Respond naturally and conversationally in 1-2 sentences. If user asks "where am 
                     full_prompt,
                     generation_config=genai.types.GenerationConfig(
                         temperature=0.7,
-                        max_output_tokens=300,
+                        max_output_tokens=1000,
                     )
                 )
             )
