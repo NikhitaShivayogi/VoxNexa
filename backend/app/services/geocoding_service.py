@@ -69,16 +69,52 @@ class GeocodingService:
                 response.raise_for_status()
                 data = response.json()
                 
-            # Parse response
+            # Parse response - extract English-only components
             address_data = data.get("address", {})
-            full_address = data.get("display_name", "")
+            
+            # Build address from structured English components instead of raw display_name
+            # which may contain Kannada or other languages
+            address_parts = []
+            
+            # Add address components in order
+            if address_data.get("house_number"):
+                address_parts.append(str(address_data.get("house_number")))
+            if address_data.get("road"):
+                address_parts.append(address_data.get("road"))
+            
+            # City/Town/Village - only English version
+            city = address_data.get("city") or address_data.get("town") or address_data.get("village") or ""
+            if city:
+                address_parts.append(city)
+            
+            # Suburb/District if available
+            if address_data.get("suburb"):
+                address_parts.append(address_data.get("suburb"))
+            
+            # State/Province - only English version
+            state = address_data.get("state") or ""
+            if state:
+                address_parts.append(state)
+            
+            # Postal code
+            postal_code = address_data.get("postcode") or ""
+            if postal_code:
+                address_parts.append(postal_code)
+            
+            # Country - only English version
+            country = address_data.get("country") or ""
+            if country:
+                address_parts.append(country)
+            
+            # Build full address from English components only
+            full_address = ", ".join(filter(None, address_parts)) if address_parts else ""
             
             result = {
                 "address": full_address,
-                "city": address_data.get("city") or address_data.get("town") or address_data.get("village") or "",
-                "state": address_data.get("state") or "",
-                "postal_code": address_data.get("postcode") or "",
-                "country": address_data.get("country") or "",
+                "city": city,
+                "state": state,
+                "postal_code": postal_code,
+                "country": country,
                 "error": None
             }
             

@@ -447,7 +447,8 @@ async def assistant(payload: AssistantRequest, user_id: str | None = Query(None)
         })
         return {"reply": reply, "action": "checkout", "conversation_id": conversation_id}
     
-    # NOT on cart page - check for add to cart
+    # ✅ FIX 2: CHECK ADD-TO-CART BEFORE _resolve_spoken_option
+    # This regex checks for explicit "add to cart" patterns FIRST, before treating it as option details request
     is_add_to_cart = bool(re.search(r"\b(?:add\s+(?:this|it|option\s*[1-5]|choice\s*[1-5]|number\s*[1-5]|the\s+product)?\s*(?:to\s+(?:my\s+)?(?:cart|bag|basket))?|add\s+to\s+(?:cart|bag|basket)|buy\s+(?:this|option\s*[1-5]|it)|like\s+this\s+product.*(?:add|cart|bag)|put\s+(?:this|it)\s+in\s+(?:my\s+)?(?:cart|bag)|yes\s*,?\s*(?:please\s*)?add\s+it)\b", message))
     
     # Additional check: if on cart page and user says buy/checkout, skip add_to_cart
@@ -697,8 +698,51 @@ async def assistant_stream(payload: AssistantRequest, user_id: str | None = Quer
                     product_context = f"\n\nPRODUCTS FOUND:\n{products_text}\n\nList these as shown above with 'I found X [product type] for you:' and ask if user wants details."
                     
                 elif products_result and not products_result['items']:
-                    # No products found - provide context for intelligent response
-                    product_context = f"\n\nNO PRODUCTS FOUND for '{clean_query}'. User searched for this but we don't have it. Available categories: {categories_text}. Give a friendly response that we don't have '{clean_query}' yet, and suggest they might like items from our available categories. Be natural and helpful."
+                    # ✅ FIX 1: NO PRODUCTS FOUND - Return alternatives BEFORE Gemini call
+                    # Get top 3 products from stock to offer as alternatives
+                    alternatives = await _search_products(q="", category=None, limit=3)
+                    top_products = alternatives['items'][:3]
+                    
+                    if top_products:
+                        alt_names = ", ".join([p.get('name', 'Product') for p in top_products])
+                        reply = f"Sorry, {clean_query} are not available right now. Can I show you {alt_names} instead?"
+                        alt_product_list = []
+                        for p in top_products:
+                            p_copy = dict(p)
+                            if 'created_at' in p_copy and hasattr(p_copy['created_at'], 'isoformat'):
+                                p_copy['created_at'] = p_copy['created_at'].isoformat()
+                            alt_product_list.append(p_copy)
+                        
+                        accumulated_text = reply
+                        yield f"data: {json.dumps({'type': 'text', 'text': reply})}\n\n"
+                        yield f"data: {json.dumps({'type': 'products', 'products': alt_product_list, 'search_query': clean_query})}\n\n"
+                        yield f"data: {json.dumps({'type': 'done', 'conversation_id': conversation_id})}\n\n"
+                        
+                        # Save conversation
+                        await collection("conversations").insert_one({
+                            "user_id": user_id,
+                            "role": "assistant",
+                            "content": accumulated_text,
+                            "conversation_id": conversation_id,
+                            "created_at": datetime.now(timezone.utc),
+                        })
+                        return
+                    else:
+                        # No products in stock at all
+                        reply = f"Sorry, {clean_query} are not available right now."
+                        accumulated_text = reply
+                        yield f"data: {json.dumps({'type': 'text', 'text': reply})}\n\n"
+                        yield f"data: {json.dumps({'type': 'done', 'conversation_id': conversation_id})}\n\n"
+                        
+                        # Save conversation
+                        await collection("conversations").insert_one({
+                            "user_id": user_id,
+                            "role": "assistant",
+                            "content": accumulated_text,
+                            "conversation_id": conversation_id,
+                            "created_at": datetime.now(timezone.utc),
+                        })
+                        return
             
             system_prompt = f"""{ASSISTANT_SYSTEM}
 
