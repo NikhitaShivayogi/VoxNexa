@@ -939,10 +939,9 @@ export default function App() {
         
         placeOrder(address, paymentMethod)
           .then(d => {
-            speakWithBrowser(`Perfect! Your order ${d.order_number} placed with ${paymentMethod === 'cod' ? 'Cash on Delivery' : paymentMethod.toUpperCase()}!`, () => {
+            speakWithBrowser(`Your order has been placed successfully! Order number: ${d.order_number}`, () => {
               startListening()
             })
-            nav('profile')
           })
           .catch(err => {
             speakWithBrowser(`Order failed: ${err.message}`, () => startListening())
@@ -1619,10 +1618,9 @@ export default function App() {
         
         placeOrder(address, paymentMethod)
           .then(d => {
-            speakWithBrowser(`Perfect! Your order ${d.order_number} has been placed successfully! Payment method: ${paymentMethod === 'cod' ? 'Cash on Delivery' : paymentMethod.toUpperCase()}. You can track it in your profile.`, () => {
+            speakWithBrowser(`Your order has been placed successfully! Order number: ${d.order_number}`, () => {
               startListening()
             })
-            nav('profile')
           })
           .catch(err => {
             speakWithBrowser(`Order failed: ${err.message}. Please try again.`, () => {
@@ -1722,6 +1720,19 @@ export default function App() {
     if(/\b(my profile|my account|profile|account)\b/i.test(norm)) {
       if(!userRef.current) { echoSay('Please sign in first.'); nav('login'); return }
       nav('profile'); return
+    }
+
+    // ── DIRECT PRODUCT SEARCH ──
+    const directSearchMatch = norm.match(/(?:show\s+(?:me\s+)?|search\s+(?:for\s+)?|find\s+(?:me\s+)?|look(?:ing)?\s+for\s+|do\s+you\s+have\s+)(.+)$/i)
+    if (directSearchMatch && directSearchMatch[1]) {
+      const searchTerm = directSearchMatch[1]
+        .replace(/^(?:a|an|some|the)\s+/i, '')
+        .replace(/\b(?:please|for\s+me|products?|items?|options?)\b/gi, '')
+        .trim()
+      if (searchTerm.length > 1) {
+        performSearch(searchTerm)
+        return
+      }
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -1894,11 +1905,54 @@ export default function App() {
     }
 
     // ── MY ORDERS ──
-    if(/\b(my orders|order status|track\s+(?:my\s+)?(?:order|orders|package|packages)|track order|track my order|where\s+(?:is|are)\s+(?:my|the)\s+(?:order|orders|package))\b/i.test(norm)) { 
-      const msg = 'Opening your order history. You can see the status and tracking information for all your orders.'
+    const numberedOrderMatch = norm.match(/\b(?:my\s+)?(?:order|package)\s*(?:number\s*)?(one|two|three|four|five|first|second|third|fourth|fifth|[1-5])\b/i)
+    if (numberedOrderMatch) {
+      if (!userRef.current) {
+        promptGuestSignIn('Please sign in to ask about a specific order.')
+        return
+      }
+      const names = {
+        one: 1, two: 2, three: 3, four: 4, five: 5,
+        first: 1, second: 2, third: 3, fourth: 4, fifth: 5,
+        '1': 1, '2': 2, '3': 3, '4': 4, '5': 5
+      }
+      const orderNumber = names[numberedOrderMatch[1].toLowerCase()]
+      const orders = ordersRef.current || []
+      if (orderNumber && orders[orderNumber - 1]) {
+        const order = orders[orderNumber - 1]
+        const items = (order.items || []).map(item =>
+          `${item.name || item.product_name || 'Product'}, quantity ${item.quantity || 1}`
+        ).join(', ')
+        const msg = `Order ${orderNumber} is ${order.order_number}. Status: ${order.status || 'Order placed'}. ` +
+          `Items: ${items || 'not available'}. ` +
+          `Total: ₹${Number(order.total_amount || order.total || 0).toLocaleString('en-IN')}. ` +
+          `Payment: ${order.payment_method || 'not specified'}. ` +
+          `Tracking: ${order.tracking_number || order.tracking_id || 'not available yet'}`
+        pushAI(msg)
+        speakWithBrowser(msg, () => startListening())
+      } else {
+        const msg = `Sorry, I could not find order ${orderNumber || numberedOrderMatch[1]}.`
+        pushAI(msg)
+        speakWithBrowser(msg, () => startListening())
+      }
+      return
+    }
+
+    if(/\b(my orders|open\s+(?:my\s+)?orders|show\s+(?:my\s+)?orders|order status|track\s+(?:my\s+)?(?:order|orders|package|packages)|track order|track my order|where\s+(?:is|are)\s+(?:my|the)\s+(?:order|orders|package))\b/i.test(norm)) {
+      if (!userRef.current) {
+        promptGuestSignIn('Please sign in to view and track your orders.')
+        return
+      }
+      let msg = 'Opening your order history.'
+      if (ordersRef.current.length > 0) {
+        const newest = ordersRef.current[0]
+        msg += ` Your newest order is ${newest.order_number}. Status: ${newest.status || 'Order placed'}`
+      } else {
+        msg += ' You do not have any orders yet.'
+      }
       pushAI(msg)
       speakWithBrowser(msg, () => startListening())
-      nav('profile')
+      nav('orders')
       return 
     }
 
@@ -2181,6 +2235,7 @@ export default function App() {
         setSearchQuery(searchTerm)
         setQuery(searchTerm)  // Fill search bar
         setLastSpokenOptions(items)
+        lastSpokenOptionsRef.current = items
         setActiveProduct(items[0])
         
         // Scroll to results
@@ -2219,8 +2274,8 @@ export default function App() {
           el?.scrollIntoView({ behavior: 'smooth', block: 'start' })
         }, 150)
         
-        // Tell user no results
-        speakWithBrowser(`I couldn't find any products for ${searchTerm}. Try searching for notebooks, headphones, or water bottles.`, () => startListening())
+        // Tell the user clearly and immediately, then offer available alternatives.
+        speakWithBrowser(`I'm sorry, ${searchTerm} is not available right now. Would you like to search for another product?`, () => startListening())
       }
     } catch (error) {
       console.error('Search error:', error)
