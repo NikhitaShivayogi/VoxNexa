@@ -17,6 +17,29 @@ import OrdersPage from './pages/OrdersPage'
 
 const API = import.meta.env.VITE_API_URL || ''
 
+async function fetchEnglishDeliveryAddress(latitude, longitude) {
+  const response = await fetch(`${API}/api/checkout/geocode`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'Accept-Language': 'en-IN,en;q=0.9',
+    },
+    body: JSON.stringify({ latitude, longitude }),
+  })
+
+  const data = await response.json()
+  if (!response.ok) {
+    throw new Error(data.detail || `Failed to convert location (HTTP ${response.status})`)
+  }
+
+  const address = typeof data.address === 'string' ? data.address.trim() : ''
+  if (!address || /[\u0c80-\u0cff]/.test(address)) {
+    throw new Error('No English delivery address was returned')
+  }
+
+  return address
+}
+
 async function fetchAllProducts(searchTerm = '') {
   const products = []
   let page = 1
@@ -1139,10 +1162,7 @@ export default function App() {
             console.log('📍 Got location:', latitude, longitude)
             
             try {
-              // Use reverse geocoding to get address
-              const response = await fetch(`https://nominatim.openstreetmap.org/reverse?lat=${latitude}&lon=${longitude}&format=json`)
-              const data = await response.json()
-              const address = data.display_name || `${latitude}, ${longitude}`
+              const address = await fetchEnglishDeliveryAddress(latitude, longitude)
               
               console.log('🏠 Reverse geocoded address:', address)
               
@@ -1162,7 +1182,7 @@ export default function App() {
               const question = FLOW_Q[flow][nextField]
               
               setTimeout(() => {
-                const confirmMsg = `Got it! Your delivery address is: ${address}. ${question}`
+                const confirmMsg = `Got it! Your delivery address is: ${address}. ${question.replace('{address}', address)}`
                 speakWithBrowser(confirmMsg, () => {
                   flowArmedRef.current = true
                   flowBlockedRef.current = false
@@ -1174,6 +1194,7 @@ export default function App() {
               console.error('Reverse geocoding failed:', err)
               const fallbackAddr = `Latitude ${latitude}, Longitude ${longitude}`
               flowData.current['address'] = fallbackAddr
+              setVoiceFields(prev => ({ ...prev, address: fallbackAddr }))
               setVoiceAddress(fallbackAddr)
               
               // Move to payment method
@@ -1395,11 +1416,8 @@ export default function App() {
               const { latitude, longitude } = position.coords
               console.log('📍 Got location:', latitude, longitude)
               
-              // Use reverse geocoding to get address
               try {
-                const response = await fetch(`https://nominatim.openstreetmap.org/reverse?lat=${latitude}&lon=${longitude}&format=json`)
-                const data = await response.json()
-                const address = data.display_name || `${latitude}, ${longitude}`
+                const address = await fetchEnglishDeliveryAddress(latitude, longitude)
                 
                 flowData.current[field] = address
                 setVoiceFields(prev => ({ ...prev, [field]: address }))
@@ -1430,6 +1448,7 @@ export default function App() {
                 console.error('Reverse geocoding failed:', err)
                 const fallbackAddr = `Latitude ${latitude}, Longitude ${longitude}`
                 flowData.current[field] = fallbackAddr
+                setVoiceFields(prev => ({ ...prev, [field]: fallbackAddr }))
                 setVoiceAddress(fallbackAddr)
                 
                 const nextStep = flowStepRef.current + 1
