@@ -229,7 +229,10 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                                 // Convert coordinates to readable address
                                 const response = await fetch('/api/checkout/geocode', {
                                   method: 'POST',
-                                  headers: {'Content-Type': 'application/json'},
+                                  headers: {
+                                    'Content-Type': 'application/json',
+                                    'Accept-Language': 'en-IN,en;q=0.9'
+                                  },
                                   body: JSON.stringify({latitude, longitude})
                                 })
                                 

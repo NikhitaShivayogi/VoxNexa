@@ -421,8 +421,15 @@ async def assistant(payload: AssistantRequest, user_id: str | None = Query(None)
     # On cart page, if user provides address, save it and proceed to payment
     if current_page == 'cart' and len(message) > 10:  # Address is typically > 10 chars
         logging.info(f"DEBUG: Address received - {message}")
-        # FAST - Save address directly, no Gemini
-        reply = f"Got it! Your delivery address is: {message}. I'll proceed with checkout. Your total is ₹1,198. Say 'confirm' to place the order or 'cancel' to go back."
+        cart_total = 0
+        if user_id:
+            cart = await collection("carts").find_one({"user_id": user_id})
+            if cart:
+                for item in cart.get("items", []):
+                    product = await collection("products").find_one({"id": item.get("product_id")})
+                    if product:
+                        cart_total += product.get("price", 0) * item.get("quantity", 1)
+        reply = f"Got it! Your delivery address is: {message}. I'll proceed with checkout. Your total is ₹{cart_total}. Say 'confirm' to place the order or 'cancel' to go back."
         await collection("conversations").insert_one({
             "user_id": user_id,
             "role": "assistant",
@@ -529,9 +536,21 @@ async def assistant(payload: AssistantRequest, user_id: str | None = Query(None)
         }
     
     result = await _search_products(q=payload.message)
-    # Return products with simple English response
-    reply = f"I found {len(result['items'])} products matching your search."
-    if result['items']:
+    # Known catalog searches should return immediately and never wait for Gemini.
+    if not result["items"]:
+        clean_query = result.get("clean_query") or payload.message
+        available = await collection("products").find(
+            {"stock": {"$gt": 0}},
+            {"_id": 0, "name": 1}
+        ).limit(3).to_list(3)
+        suggestion_names = [p.get("name") for p in available if p.get("name")]
+        reply = f"I'm sorry, {clean_query} is not available right now."
+        if suggestion_names:
+            reply += " I can help you find " + ", ".join(suggestion_names) + " instead."
+        else:
+            reply += " Would you like to try a different product?"
+    else:
+        reply = f"I found {len(result['items'])} products matching your search."
         reply += " Here are the top results."
     options = [p.get("id") for p in result["items"][:5] if p.get("id")]
     await collection("conversations").insert_one({"user_id": user_id, "role": "assistant", "content": reply, "options": options, "conversation_id": conversation_id, "created_at": datetime.now(timezone.utc)})
@@ -551,6 +570,91 @@ async def assistant_stream(payload: AssistantRequest, user_id: str | None = Quer
             # Send typing indicator
             yield f"data: {json.dumps({'type': 'typing', 'typing': True})}\n\n"
             await asyncio.sleep(0.05)
+
+            lower_message = message.lower()
+
+            # Resolve catalog searches locally so a database miss never waits for Gemini.
+            search_match = re.search(
+                r"(?:show\s+(?:me\s+)?|search\s+(?:for\s+)?|find\s+(?:me\s+)?|"
+                r"look(?:ing)?\s+for\s+|do\s+you\s+have\s+)",
+                lower_message
+            )
+            if search_match:
+                search_term = lower_message[search_match.end():].strip()
+                search_term = re.sub(
+                    r"\b(?:please|for\s+me|products?|items?|options?)\b",
+                    "",
+                    search_term
+                ).strip()
+                if search_term:
+                    result = await _search_products(q=search_term)
+                    yield f"data: {json.dumps({'type': 'products', 'products': result['items'], 'search_query': search_term})}\n\n"
+                    if not result["items"]:
+                        available = await collection("products").find(
+                            {"stock": {"$gt": 0}},
+                            {"_id": 0, "name": 1}
+                        ).limit(3).to_list(3)
+                        suggestions = [p.get("name") for p in available if p.get("name")]
+                        reply = f"I'm sorry, {search_term} is not available right now."
+                        if suggestions:
+                            reply += " I can help you find " + ", ".join(suggestions) + " instead."
+                        else:
+                            reply += " Would you like to try a different product?"
+                        yield f"data: {json.dumps({'type': 'text', 'text': reply})}\n\n"
+                    yield f"data: {json.dumps({'type': 'done', 'conversation_id': conversation_id})}\n\n"
+                    await collection("conversations").insert_one({
+                        "user_id": user_id,
+                        "role": "assistant",
+                        "content": "Local product search completed",
+                        "conversation_id": conversation_id,
+                        "options": [p.get("id") for p in result["items"][:5] if p.get("id")],
+                        "created_at": datetime.now(timezone.utc),
+                    })
+                    return
+
+            # Resolve numbered order questions locally and only expose the user's own orders.
+            order_match = re.search(
+                r"\b(?:my\s+)?(?:order|package)\s*(?:number\s*)?"
+                r"(one|two|three|four|five|first|second|third|fourth|fifth|[1-5])\b",
+                lower_message
+            )
+            if user_id and order_match:
+                names = {
+                    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+                    "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5,
+                    "1": 1, "2": 2, "3": 3, "4": 4, "5": 5,
+                }
+                index = names[order_match.group(1)]
+                orders = await collection("orders").find(
+                    {"user_id": user_id}, {"_id": 0}
+                ).sort("created_at", -1).to_list(50)
+                if 1 <= index <= len(orders):
+                    order = orders[index - 1]
+                    item_text = ", ".join(
+                        f"{item.get('name', 'Product')} (quantity {item.get('quantity', 1)})"
+                        for item in order.get("items", [])
+                    ) or "No item details available"
+                    reply = (
+                        f"Order {index} is {order.get('order_number', 'not identified')}. "
+                        f"Status: {order.get('status', 'Order placed')}. "
+                        f"Items: {item_text}. "
+                        f"Total: ₹{order.get('total_amount', 0)}. "
+                        f"Payment: {order.get('payment_method', 'not specified')}. "
+                        f"Tracking: {order.get('tracking_number') or order.get('tracking_id') or 'not available yet'}."
+                    )
+                else:
+                    reply = f"Sorry, I could not find order {index}."
+
+                yield f"data: {json.dumps({'type': 'text', 'text': reply})}\n\n"
+                yield f"data: {json.dumps({'type': 'done', 'conversation_id': conversation_id})}\n\n"
+                await collection("conversations").insert_one({
+                    "user_id": user_id,
+                    "role": "assistant",
+                    "content": reply,
+                    "conversation_id": conversation_id,
+                    "created_at": datetime.now(timezone.utc),
+                })
+                return
             
             if not gemini_service:
                 logging.error("❌ gemini_service is None!")

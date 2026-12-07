@@ -21,6 +21,51 @@ class GeocodingService:
     def __init__(self):
         self._cache = {}  # Simple in-memory cache for coordinates
         self._cache_ttl = 3600  # 1 hour
+
+    @staticmethod
+    def _english_component(value) -> str:
+        """Keep address components that use English/Latin text."""
+        if value is None:
+            return ""
+
+        text = str(value).strip()
+        if not text:
+            return ""
+
+        # Nominatim can still return a local-script value even when an English
+        # locale was requested. Kannada is the relevant local-script block here.
+        if any("\u0c80" <= char <= "\u0cff" for char in text):
+            return ""
+
+        return text
+
+    def _build_address(self, address_data: dict) -> dict:
+        address_parts = []
+
+        house_number = self._english_component(address_data.get("house_number"))
+        road = self._english_component(address_data.get("road"))
+        city = self._english_component(
+            address_data.get("city")
+            or address_data.get("town")
+            or address_data.get("village")
+        )
+        suburb = self._english_component(address_data.get("suburb"))
+        state = self._english_component(address_data.get("state"))
+        postal_code = self._english_component(address_data.get("postcode"))
+        country = self._english_component(address_data.get("country"))
+
+        for value in (house_number, road, city, suburb, state, postal_code, country):
+            if value:
+                address_parts.append(value)
+
+        return {
+            "address": ", ".join(address_parts),
+            "city": city,
+            "state": state,
+            "postal_code": postal_code,
+            "country": country,
+            "error": None
+        }
     
     async def reverse_geocode(self, latitude: float, longitude: float) -> dict:
         """
@@ -42,7 +87,7 @@ class GeocodingService:
         """
         try:
             # Check cache first
-            cache_key = f"{latitude:.4f},{longitude:.4f}"
+            cache_key = f"en-v2:{latitude:.4f},{longitude:.4f}"
             if cache_key in self._cache:
                 cached, timestamp = self._cache[cache_key]
                 if datetime.now(timezone.utc) - timestamp < timedelta(seconds=self._cache_ttl):
@@ -57,66 +102,23 @@ class GeocodingService:
                     "format": "json",
                     "zoom": 18,  # Detail level
                     "addressdetails": 1,
-                    "accept-language": "en",
-                    "language": "en"  # Force English language results
+                    "accept-language": "en"
                 }
                 
                 response = await client.get(
                     f"{self.BASE_URL}/reverse",
                     params=params,
-                    headers={"User-Agent": "VOXNexa/1.0"}
+                    headers={
+                        "User-Agent": "VOXNexa/1.0",
+                        "Accept-Language": "en"
+                    }
                 )
                 response.raise_for_status()
                 data = response.json()
                 
-            # Parse response - extract English-only components
-            address_data = data.get("address", {})
-            
-            # Build address from structured English components instead of raw display_name
-            # which may contain Kannada or other languages
-            address_parts = []
-            
-            # Add address components in order
-            if address_data.get("house_number"):
-                address_parts.append(str(address_data.get("house_number")))
-            if address_data.get("road"):
-                address_parts.append(address_data.get("road"))
-            
-            # City/Town/Village - only English version
-            city = address_data.get("city") or address_data.get("town") or address_data.get("village") or ""
-            if city:
-                address_parts.append(city)
-            
-            # Suburb/District if available
-            if address_data.get("suburb"):
-                address_parts.append(address_data.get("suburb"))
-            
-            # State/Province - only English version
-            state = address_data.get("state") or ""
-            if state:
-                address_parts.append(state)
-            
-            # Postal code
-            postal_code = address_data.get("postcode") or ""
-            if postal_code:
-                address_parts.append(postal_code)
-            
-            # Country - only English version
-            country = address_data.get("country") or ""
-            if country:
-                address_parts.append(country)
-            
-            # Build full address from English components only
-            full_address = ", ".join(filter(None, address_parts)) if address_parts else ""
-            
-            result = {
-                "address": full_address,
-                "city": city,
-                "state": state,
-                "postal_code": postal_code,
-                "country": country,
-                "error": None
-            }
+            # Build only from structured components. Never use display_name,
+            # because it can contain the device or region's local script.
+            result = self._build_address(data.get("address", {}))
             
             # Cache the result
             self._cache[cache_key] = (result, datetime.now(timezone.utc))
