@@ -298,7 +298,7 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
       case 'building_details': setCheckoutStep('location_choice'); speak('Would you like to use your current GPS location or enter your address manually?', () => { setTimeout(() => startCheckoutMic('location_choice'), 300) }); break
       case 'address_confirm':  setCheckoutStep('building_details'); speak('Please tell your building name, flat number, and any nearby landmark.', () => { setTimeout(() => startCheckoutMic('building'), 300) }); break
       case 'payment':          setCheckoutStep('address_confirm'); speak('Is this your delivery address?', () => { setTimeout(() => startCheckoutMic('confirm'), 300) }); break
-      case 'order_confirm':    setCheckoutStep('payment'); speak('Please choose your payment method.'); break
+      case 'order_confirm':    setCheckoutStep('payment'); speak('Please choose your payment method.', () => { setTimeout(() => startCheckoutMic('confirm'), 300) }); break
       default: break
     }
   }

@@ -246,16 +246,28 @@ export default function App() {
   })
 
   const nav = useCallback((p) => {
+    // If navigating away from cart while checkout is active, reset checkout state
+    if (p !== 'cart' && checkoutActiveRef.current) {
+      checkoutActiveRef.current = false
+      setCheckoutActive(false)
+    }
     setPage(p)
     window.history.pushState(null,'',`#/${p === 'home' ? '' : p}`)
     window.scrollTo(0,0)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   },[])
 
   /* browser back/forward */
   useEffect(() => {
     const onPop = () => {
       const h = window.location.hash.replace('#/','') || 'home'
-      setPage(['register','login','profile','cart','products','categories','orders','assistant'].includes(h) ? h : 'home')
+      const p = ['register','login','profile','cart','products','categories','orders','assistant'].includes(h) ? h : 'home'
+      // Reset checkout if navigating away from cart via browser back
+      if (p !== 'cart' && checkoutActiveRef.current) {
+        checkoutActiveRef.current = false
+        setCheckoutActive(false)
+      }
+      setPage(p)
     }
     window.addEventListener('popstate', onPop)
     return () => window.removeEventListener('popstate', onPop)
@@ -2127,7 +2139,16 @@ export default function App() {
         if (checkoutActiveRef.current) {
           console.log('🔇 Checkout active — stopping SSE stream mid-read')
           reader.cancel().catch(() => {})
-          setMessages(m => m.filter(msg => msg.id !== typingId && msg.id !== currentMessageId))
+          // Finalize the partial message rather than removing it
+          if (accumulatedText.trim()) {
+            setMessages(m => m.map(msg =>
+              msg.id === currentMessageId
+                ? { ...msg, text: accumulatedText.trim() }
+                : msg
+            ))
+          } else {
+            setMessages(m => m.filter(msg => msg.id !== typingId && msg.id !== currentMessageId))
+          }
           return
         }
 
