@@ -1001,6 +1001,7 @@ async def create_order(payload: ConfirmOrderRequest, user_id: str = Query(...)):
                 "name": prod.get("name", "Product"),
                 "brand": prod.get("brand", ""),
                 "image": prod.get("image", ""),
+                "specs": prod.get("specs", []),
                 "price": price,
                 "quantity": qty,
                 "total": price * qty
@@ -1023,7 +1024,7 @@ async def create_order(payload: ConfirmOrderRequest, user_id: str = Query(...)):
         "address": payload.address_id,
         "payment_method": payload.payment_method,
         "payment_status": "Paid (Mock)",
-        "status": "Order placed",
+        "status": "Pending",
         "created_at": datetime.now(timezone.utc),
         "updated_at": datetime.now(timezone.utc)
     }
@@ -1059,6 +1060,23 @@ async def admin_list_orders(
     
     total = await collection("orders").count_documents(query)
     raw_orders = await collection("orders").find(query, {"_id": 0}).sort("created_at", -1).skip((page - 1) * limit).limit(limit).to_list(limit)
+
+    product_ids = {
+        item.get("product_id")
+        for order in raw_orders
+        for item in (order.get("items") if isinstance(order.get("items"), list) else [])
+        if isinstance(item, dict) and item.get("product_id")
+    }
+    if product_ids:
+        catalog_products = await collection("products").find(
+            {"id": {"$in": list(product_ids)}},
+            {"_id": 0, "id": 1, "specs": 1}
+        ).to_list(len(product_ids))
+        product_specs = {product["id"]: product.get("specs", []) for product in catalog_products}
+        for order in raw_orders:
+            for item in (order.get("items") if isinstance(order.get("items"), list) else []):
+                if isinstance(item, dict) and not item.get("specs"):
+                    item["specs"] = product_specs.get(item.get("product_id"), [])
     
     for ord_item in raw_orders:
         if "total_amount" not in ord_item or not ord_item["total_amount"]:
@@ -1070,6 +1088,15 @@ async def admin_list_orders(
     
     return {"items": raw_orders, "total": total, "page": page, "pages": max(1, (total + limit - 1) // limit)}
 
+@app.delete("/api/admin/orders/{order_number}")
+async def admin_delete_order(order_number: str, _: dict = Depends(require_admin)):
+    result = await collection("orders").delete_one(
+        {"$or": [{"order_number": order_number}, {"id": order_number}]}
+    )
+    if not result.deleted_count:
+        raise HTTPException(404, "Order not found")
+    return {"deleted": order_number}
+
 @app.put("/api/admin/orders/{order_number}/status")
 async def admin_update_order_status(
     order_number: str,
@@ -1079,15 +1106,29 @@ async def admin_update_order_status(
     new_status = payload.get("status")
     if not new_status:
         raise HTTPException(400, "Status is required")
-    valid_statuses = ["Order placed", "Processing", "Shipped", "Out for Delivery", "Delivered", "Cancelled"]
+    valid_statuses = ["Pending", "Order placed", "Approved", "Processing", "Shipped", "Out for Delivery", "Delivered", "Cancelled"]
     if new_status not in valid_statuses:
         raise HTTPException(400, f"Invalid status. Must be one of: {', '.join(valid_statuses)}")
     
+    order_query = {"$or": [{"order_number": order_number}, {"id": order_number}]}
+    if new_status == "Approved":
+        order_query = {
+            "$and": [
+                order_query,
+                {"status": {"$in": ["Pending", "Order placed"]}}
+            ]
+        }
     res = await collection("orders").update_one(
-        {"$or": [{"order_number": order_number}, {"id": order_number}]},
+        order_query,
         {"$set": {"status": new_status, "updated_at": datetime.now(timezone.utc)}}
     )
     if not res.matched_count:
+        order = await collection("orders").find_one(
+            {"$or": [{"order_number": order_number}, {"id": order_number}]},
+            {"_id": 0, "status": 1}
+        )
+        if order and new_status == "Approved":
+            raise HTTPException(409, "Only pending orders can be approved")
         raise HTTPException(404, "Order not found")
     
     updated = await collection("orders").find_one({"$or": [{"order_number": order_number}, {"id": order_number}]}, {"_id": 0})

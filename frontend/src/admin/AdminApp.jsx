@@ -1,4 +1,5 @@
 import { useEffect, useState, useMemo } from 'react'
+import { createPortal } from 'react-dom'
 import {
   LayoutDashboard, Package, ShoppingBag, Users, Plus, Trash2, Edit2, 
   ExternalLink, LogOut, Search, X, Eye, EyeOff, TrendingUp, RefreshCw,
@@ -20,7 +21,7 @@ const CATEGORIES = [
   'Clothing & Fashion', 'Groceries & Gourmet', 'Books & Stationery'
 ]
 
-const ORDER_STATUSES = ['All', 'Order placed', 'Processing', 'Shipped', 'Out for Delivery', 'Delivered', 'Cancelled']
+const ORDER_STATUSES = ['All', 'Pending', 'Order placed', 'Approved', 'Processing', 'Shipped', 'Out for Delivery', 'Delivered', 'Cancelled']
 
 function PasswordField({ name, show, onToggle, autoComplete, minLength, placeholder }) {
   return (
@@ -58,7 +59,9 @@ function AdminApp({ onSwitchToStore }) {
   const [imagePreview, setImagePreview] = useState('')
 
   const [selectedOrder, setSelectedOrder] = useState(null)
+  const [orderStatusDraft, setOrderStatusDraft] = useState('')
   const [updatingOrderStatus, setUpdatingOrderStatus] = useState(false)
+  const [deletingOrderNumber, setDeletingOrderNumber] = useState(null)
   const [selectedCustomer, setSelectedCustomer] = useState(null)
 
   const [productSearch, setProductSearch] = useState('')
@@ -126,29 +129,13 @@ function AdminApp({ onSwitchToStore }) {
     if (token) loadAllData()
   }, [token])
 
-  // Prevent browser back button from leaving the admin panel
+  // Close modals on browser back button instead of leaving the page
   useEffect(() => {
-    const handlePopState = (e) => {
-      // If a modal is open, close it instead of navigating away
-      if (selectedOrder) {
-        setSelectedOrder(null)
-        window.history.pushState(null, '', window.location.href)
-        return
-      }
-      if (selectedCustomer) {
-        setSelectedCustomer(null)
-        window.history.pushState(null, '', window.location.href)
-        return
-      }
-      if (productModalOpen) {
-        setProductModalOpen(false)
-        window.history.pushState(null, '', window.location.href)
-        return
-      }
-      // Otherwise stay on admin panel
-      window.history.pushState(null, '', window.location.href)
+    const handlePopState = () => {
+      if (selectedOrder) { setSelectedOrder(null); return }
+      if (selectedCustomer) { setSelectedCustomer(null); return }
+      if (productModalOpen) { setProductModalOpen(false); return }
     }
-    window.history.pushState(null, '', window.location.href)
     window.addEventListener('popstate', handlePopState)
     return () => window.removeEventListener('popstate', handlePopState)
   }, [selectedOrder, selectedCustomer, productModalOpen])
@@ -375,13 +362,44 @@ function AdminApp({ onSwitchToStore }) {
       const updated = await res.json()
       if (!res.ok) throw new Error(updated.detail || 'Failed to update.')
       setOrders((list) => list.map((o) => (o.order_number === orderNumber ? updated : o)))
-      if (selectedOrder?.order_number === orderNumber) setSelectedOrder(updated)
+      if (selectedOrder?.order_number === orderNumber) {
+        setSelectedOrder(updated)
+        setOrderStatusDraft(updated.status || newStatus)
+      }
       showToastMsg(`Order ${orderNumber} → ${newStatus}`)
       loadAllData()
     } catch (err) {
       showToastMsg(err.message)
     } finally {
       setUpdatingOrderStatus(false)
+    }
+  }
+
+  function openOrderDetails(order) {
+    setSelectedOrder(order)
+    setOrderStatusDraft(order.status || 'Order placed')
+  }
+
+  async function handleDeleteOrder(orderNumber) {
+    if (!window.confirm(`Permanently delete order ${orderNumber} and its history? This cannot be undone.`)) return
+
+    setDeletingOrderNumber(orderNumber)
+    try {
+      const res = await fetch(`${API}/api/admin/orders/${encodeURIComponent(orderNumber)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${token}` }
+      })
+      const result = await res.json()
+      if (!res.ok) throw new Error(result.detail || 'Could not delete order.')
+
+      setOrders((list) => list.filter((order) => order.order_number !== orderNumber))
+      if (selectedOrder?.order_number === orderNumber) setSelectedOrder(null)
+      showToastMsg(`Deleted order ${orderNumber}.`)
+      loadAllData()
+    } catch (err) {
+      showToastMsg(err.message || 'Could not delete order.')
+    } finally {
+      setDeletingOrderNumber(null)
     }
   }
 
@@ -458,7 +476,7 @@ function AdminApp({ onSwitchToStore }) {
     const totalRevenue = completedOrders.reduce((sum, o) => sum + (o.total_amount || 0), 0)
     
     const pendingOrders = orders.filter(o => 
-      ['Order placed', 'Processing', 'Shipped', 'Out for Delivery'].includes(o.status)
+      ['Pending', 'Order placed', 'Approved', 'Processing', 'Shipped', 'Out for Delivery'].includes(o.status)
     ).length
     
     const lowStockCount = products.filter(p => p.stock > 0 && p.stock <= 10).length
@@ -791,7 +809,7 @@ function AdminApp({ onSwitchToStore }) {
                         cursor: 'pointer',
                         transition: 'all 0.15s'
                       }}
-                      onClick={() => setSelectedOrder(order)}
+                      onClick={() => openOrderDetails(order)}
                       onMouseEnter={(e) => e.currentTarget.style.borderColor = 'var(--admin-accent)'}
                       onMouseLeave={(e) => e.currentTarget.style.borderColor = 'var(--admin-border-subtle)'}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
@@ -1109,10 +1127,30 @@ function AdminApp({ onSwitchToStore }) {
                               {ord.status || 'Order placed'}
                             </span>
                           </td>
-                          <td style={{ textAlign: 'right' }}>
-                            <button className="admin-btn-icon" onClick={() => setSelectedOrder(ord)} title="View Details">
-                              <Eye size={14} />
-                            </button>
+                          <td style={{ textAlign: 'right' }} onClick={() => openOrderDetails(ord)}>
+                            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+                              <button
+                                type="button"
+                                className="admin-btn-icon"
+                                title="View Details"
+                                aria-label={`View order ${ord.order_number}`}
+                              >
+                                <Eye size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                className="admin-btn-icon danger"
+                                title="Delete Order"
+                                aria-label={`Delete order ${ord.order_number}`}
+                                disabled={deletingOrderNumber === ord.order_number}
+                                onClick={(event) => {
+                                  event.stopPropagation()
+                                  handleDeleteOrder(ord.order_number)
+                                }}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       )
@@ -1406,8 +1444,8 @@ function AdminApp({ onSwitchToStore }) {
         </div>
       )}
 
-      {/* Order Detail Modal */}
-      {selectedOrder && (
+      {/* Order Detail Modal - rendered via portal to avoid z-index/overflow issues */}
+      {selectedOrder && createPortal(
         <div className="admin-modal-backdrop" onClick={() => setSelectedOrder(null)}>
           <div className="admin-modal" style={{ maxWidth: '800px' }} onClick={(e) => e.stopPropagation()}>
             <div className="admin-modal-header">
@@ -1415,7 +1453,7 @@ function AdminApp({ onSwitchToStore }) {
                 <h3>Order #{selectedOrder.order_number}</h3>
                 <span style={{ fontSize: '12px', color: 'var(--admin-text-muted)' }}>
                   Placed on {selectedOrder.created_at 
-                    ? new Date(selectedOrder.created_at).toLocaleDateString('en-IN', { 
+                    ? new Date(selectedOrder.created_at).toLocaleString('en-IN', { 
                         dateStyle: 'medium', timeStyle: 'short' 
                       })
                     : '-'}
@@ -1479,41 +1517,62 @@ function AdminApp({ onSwitchToStore }) {
               {/* Order Items */}
               <div style={{ marginBottom: '24px' }}>
                 <h4 style={{ margin: '0 0 12px 0', fontSize: '14px', fontWeight: 700 }}>
-                  📦 Order Items ({(selectedOrder.items || []).length})
+                  📦 Order Items ({Array.isArray(selectedOrder.items) ? selectedOrder.items.length : 0})
                 </h4>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  {(selectedOrder.items || []).map((item, idx) => (
-                    <div key={idx} style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: '12px',
-                      background: 'var(--admin-bg)',
-                      borderRadius: '8px',
-                      border: '1px solid var(--admin-border-subtle)'
-                    }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flex: 1 }}>
-                        {item.image && (
-                          <img src={item.image} alt={item.name} style={{
-                            width: '48px',
-                            height: '48px',
-                            objectFit: 'cover',
-                            borderRadius: '6px',
-                            border: '1px solid var(--admin-border)'
-                          }} />
-                        )}
-                        <div style={{ flex: 1 }}>
-                          <strong style={{ display: 'block', fontSize: '13px' }}>{item.name}</strong>
-                          <span style={{ fontSize: '12px', color: 'var(--admin-text-muted)' }}>
-                            Qty: {item.quantity} × ₹{item.price.toLocaleString('en-IN')}
-                          </span>
+                  {(Array.isArray(selectedOrder.items) ? selectedOrder.items : []).map((item, idx) => {
+                    if (!item || typeof item !== 'object') return null
+                    const catalogProduct = products.find((product) => product.id === item.product_id)
+                    const specs = Array.isArray(item.specs) && item.specs.length
+                      ? item.specs
+                      : Array.isArray(item.specifications) && item.specifications.length
+                        ? item.specifications
+                        : Array.isArray(catalogProduct?.specs) ? catalogProduct.specs : []
+                    const price = Number(item.price)
+                    const quantity = Number(item.quantity)
+                    const total = item.total != null
+                      ? Number(item.total)
+                      : Number.isFinite(price) && Number.isFinite(quantity) ? price * quantity : NaN
+
+                    return (
+                      <div key={idx} style={{
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        justifyContent: 'space-between',
+                        gap: '16px',
+                        padding: '12px',
+                        background: 'var(--admin-bg)',
+                        borderRadius: '8px',
+                        border: '1px solid var(--admin-border-subtle)'
+                      }}>
+                        <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', flex: 1 }}>
+                          {item.image && (
+                            <img src={item.image} alt={item.name || 'Ordered product'} style={{
+                              width: '48px',
+                              height: '48px',
+                              objectFit: 'cover',
+                              borderRadius: '6px',
+                              border: '1px solid var(--admin-border)'
+                            }} />
+                          )}
+                          <div style={{ flex: 1 }}>
+                            <strong style={{ display: 'block', fontSize: '13px' }}>{item.name || 'Product details unavailable'}</strong>
+                            <span style={{ fontSize: '12px', color: 'var(--admin-text-muted)' }}>
+                              Qty: {item.quantity ?? '-'} × {Number.isFinite(price) ? `₹${price.toLocaleString('en-IN')}` : 'Price unavailable'}
+                            </span>
+                            {specs.length > 0 && (
+                              <ul style={{ margin: '8px 0 0', paddingLeft: '18px', fontSize: '12px', color: 'var(--admin-text-secondary)' }}>
+                                {specs.map((spec, specIdx) => <li key={`${idx}-${specIdx}`}>{spec}</li>)}
+                              </ul>
+                            )}
+                          </div>
                         </div>
+                        <strong style={{ fontSize: '14px', whiteSpace: 'nowrap' }}>
+                          {Number.isFinite(total) ? `₹${total.toLocaleString('en-IN')}` : '—'}
+                        </strong>
                       </div>
-                      <strong style={{ fontSize: '14px' }}>
-                        ₹{(item.quantity * item.price).toLocaleString('en-IN')}
-                      </strong>
-                    </div>
-                  ))}
+                    )
+                  })}
                 </div>
               </div>
 
@@ -1540,8 +1599,8 @@ function AdminApp({ onSwitchToStore }) {
                 <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
                   <select 
                     className="admin-select"
-                    value={selectedOrder.status || 'Order placed'}
-                    onChange={(e) => handleUpdateOrderStatus(selectedOrder.order_number, e.target.value)}
+                    value={orderStatusDraft}
+                    onChange={(e) => setOrderStatusDraft(e.target.value)}
                     disabled={updatingOrderStatus}
                     style={{ flex: 1 }}
                   >
@@ -1549,10 +1608,29 @@ function AdminApp({ onSwitchToStore }) {
                       <option key={status} value={status}>{status}</option>
                     ))}
                   </select>
+                  <button
+                    type="button"
+                    className="admin-btn admin-btn-primary"
+                    onClick={() => handleUpdateOrderStatus(selectedOrder.order_number, orderStatusDraft)}
+                    disabled={updatingOrderStatus || orderStatusDraft === (selectedOrder.status || 'Order placed')}
+                  >
+                    Update
+                  </button>
                   {updatingOrderStatus && (
                     <RefreshCw size={16} className="spin" style={{ color: 'var(--admin-accent)' }} />
                   )}
                 </div>
+                {['Pending', 'Order placed'].includes(selectedOrder.status || 'Order placed') && (
+                  <button
+                    className="admin-btn admin-btn-primary"
+                    onClick={() => handleUpdateOrderStatus(selectedOrder.order_number, 'Approved')}
+                    disabled={updatingOrderStatus}
+                    style={{ marginTop: '12px' }}
+                  >
+                    <CheckCircle2 size={16} />
+                    Approve Order
+                  </button>
+                )}
                 <span style={{ 
                   display: 'block', 
                   marginTop: '8px', 
@@ -1571,10 +1649,10 @@ function AdminApp({ onSwitchToStore }) {
             </div>
           </div>
         </div>
-      )}
+      , document.body)}
 
-      {/* Customer Detail Modal */}
-      {selectedCustomer && (
+      {/* Customer Detail Modal - rendered via portal */}
+      {selectedCustomer && createPortal(
         <div className="admin-modal-backdrop" onClick={() => setSelectedCustomer(null)}>
           <div className="admin-modal" style={{ maxWidth: '700px' }} onClick={(e) => e.stopPropagation()}>
             <div className="admin-modal-header">
@@ -1672,7 +1750,7 @@ function AdminApp({ onSwitchToStore }) {
                       }}
                       onClick={() => {
                         setSelectedCustomer(null)
-                        setSelectedOrder(order)
+                        openOrderDetails(order)
                       }}>
                         <div>
                           <strong style={{ display: 'block', fontSize: '13px', color: 'var(--admin-accent)' }}>
@@ -1717,13 +1795,13 @@ function AdminApp({ onSwitchToStore }) {
             </div>
           </div>
         </div>
-      )}
+      , document.body)}
 
-      {/* Toast Notification */}
-      {changePasswordOpen && (
+      {/* Change Password Modal - portal */}
+      {changePasswordOpen && createPortal(
         <div style={{
           position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)',
-          display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000
+          display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 9999
         }} onClick={(e) => { if (e.target === e.currentTarget) setChangePasswordOpen(false) }}>
           <div style={{
             background: 'var(--admin-card)', borderRadius: '14px', padding: '28px',
@@ -1799,14 +1877,14 @@ function AdminApp({ onSwitchToStore }) {
             </form>
           </div>
         </div>
-      )}
+      , document.body)}
 
-      {toast && (
+      {toast && createPortal(
         <div className="admin-toast">
           <CheckCircle2 size={16} style={{ color: 'var(--admin-success)' }} />
           {toast}
         </div>
-      )}
+      , document.body)}
     </div>
   )
 }

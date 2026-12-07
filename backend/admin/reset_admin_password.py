@@ -16,8 +16,8 @@ async def reset_admin_password() -> None:
         raise SystemExit("Password must contain at least 8 characters.")
     if len(password.encode("utf-8")) > 72:
         raise SystemExit("Password must be 72 bytes or fewer.")
-    result = await collection("users").update_one(
-        {"email": email, "role": "admin"},
+    result = await collection("admins").update_one(
+        {"email": email},
         {"$set": {"password_hash": hash_password(password)}},
     )
     if not result.matched_count:

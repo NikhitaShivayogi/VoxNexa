@@ -112,12 +112,13 @@ export default function ProfilePage({ user, orders = [], ordersLoading, onLogout
                   <div className="orders-list">
                     {orders.map(order => {
                       // Define tracking stages
+                      const orderStatus = order.status?.toLowerCase()
                       const trackingStages = [
-                        { stage: 'Order placed', status: order.status?.toLowerCase() === 'order placed' },
-                        { stage: 'Processing', status: ['order placed', 'processing'].includes(order.status?.toLowerCase()) },
-                        { stage: 'Shipped', status: ['processing', 'shipped', 'out for delivery', 'delivered'].includes(order.status?.toLowerCase()) },
-                        { stage: 'Out for Delivery', status: ['shipped', 'out for delivery', 'delivered'].includes(order.status?.toLowerCase()) },
-                        { stage: 'Delivered', status: order.status?.toLowerCase() === 'delivered' }
+                        { stage: 'Order placed', status: ['pending', 'approved', 'order placed'].includes(orderStatus) },
+                        { stage: 'Processing', status: ['order placed', 'processing'].includes(orderStatus) },
+                        { stage: 'Shipped', status: ['processing', 'shipped', 'out for delivery', 'delivered'].includes(orderStatus) },
+                        { stage: 'Out for Delivery', status: ['shipped', 'out for delivery', 'delivered'].includes(orderStatus) },
+                        { stage: 'Delivered', status: orderStatus === 'delivered' }
                       ]
                       
                       return (

@@ -21,19 +21,17 @@ async def create_admin() -> None:
         raise SystemExit("ADMIN_PASSWORD must contain at least 8 characters.")
     if len(password.encode("utf-8")) > 72:
         raise SystemExit("ADMIN_PASSWORD must be 72 bytes or fewer because bcrypt has a fixed limit.")
-    existing = await collection("users").find_one({"email": email.lower()})
+    existing = await collection("admins").find_one({"email": email.lower()})
     if existing:
-        if existing.get("role") == "admin":
-            print(f"Admin account already exists for {email.lower()}. Use this account to sign in; no new account was created.")
-            return
-        raise SystemExit("A customer account already uses this email. Choose a different admin email.")
-    await collection("users").insert_one({
+        print(f"Admin account already exists for {email.lower()}. Use this account to sign in; no new account was created.")
+        return
+    await collection("admins").insert_one({
         "id": str(uuid4()),
         "name": name,
         "email": email.lower(),
         "password_hash": hash_password(password),
-        "role": "admin",
         "language": "en",
+        "created_at": __import__("datetime").datetime.now(__import__("datetime").timezone.utc),
     })
     print(f"Admin account created for {email.lower()}")
 
