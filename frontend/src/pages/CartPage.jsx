@@ -1,62 +1,188 @@
 import { useRef, useState } from 'react'
-import { ArrowRight, CheckCircle, MapPin, Mic, Minus, Package, Plus, ShoppingBag, Trash2 } from 'lucide-react'
+import { ArrowLeft, ArrowRight, CheckCircle, MapPin, Mic, Minus, Package, Plus, ShoppingBag, Trash2 } from 'lucide-react'
 import '../CartPage.css'
 
 /**
- * CartPage — Flipkart Style Cart + Checkout
+ * CartPage — Cart + Full-Screen 5-Step Checkout
  * Props: cart, user, onUpdateQty, onRemove, onPlaceOrder, onNavigate, voiceStatus, echoMessage, voiceAddress
  */
 export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrder, onNavigate, voiceStatus, echoMessage, voiceAddress }) {
-  const [address,  setAddress]  = useState(voiceAddress || '')
-  const [error,    setError]    = useState('')
-  const [loading,  setLoading]  = useState(false)
-  const [ordered,  setOrdered]  = useState(null)
+  // Checkout open/close
+  const [checkoutOpen, setCheckoutOpen] = useState(false)
+
+  // Checkout step: 'location_choice' | 'building_details' | 'address_confirm' | 'payment' | 'order_confirm'
+  const [checkoutStep, setCheckoutStep] = useState('location_choice')
+
+  // Address state
+  const [streetAddress, setStreetAddress] = useState(voiceAddress || '')
+  const [manualStreet, setManualStreet] = useState(voiceAddress || '')
+  const [buildingDetails, setBuildingDetails] = useState('')
+  const [fullAddress, setFullAddress] = useState('')
+
+  // Payment
   const [paymentMethod, setPaymentMethod] = useState('cod')
-  const [reviewing, setReviewing] = useState(false)
-  const [checkoutStep, setCheckoutStep] = useState('form')  // 'form', 'gps_permission', 'payment', 'review'
-  const addrRef = useRef(null)
 
-  // Auto-fill address from voice
-  if (voiceAddress && voiceAddress !== address) setAddress(voiceAddress)
+  // Order result
+  const [ordered, setOrdered] = useState(null)
 
-  const total = cart.reduce((s, i) => s + ((i.product?.price) || 0) * i.quantity, 0)
-  const count = cart.reduce((s, i) => s + i.quantity, 0)
+  // Error / loading
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
+
+  // Refs
+  const manualAddrRef = useRef(null)
+  const buildingRef = useRef(null)
+
+  // Auto-fill address from voice prop
+  if (voiceAddress && voiceAddress !== manualStreet) setManualStreet(voiceAddress)
+
+  // Totals
+  const total    = cart.reduce((s, i) => s + ((i.product?.price) || 0) * i.quantity, 0)
+  const count    = cart.reduce((s, i) => s + i.quantity, 0)
   const subtotal = cart.reduce((s, i) => s + ((i.product?.original_price || i.product?.price) || 0) * i.quantity, 0)
   const discount = subtotal - total
 
-  async function handleOrder(e) {
-    e.preventDefault()
-    setError('')
-    if (!address.trim() || address.trim().length < 10) {
-      setError('Please enter a complete delivery address.')
-      addrRef.current?.focus()
-      return
-    }
-    setLoading(true)
-    try {
-      setReviewing(true)
-      return
-    } catch (err) {
-      setError(err.message)
-    } finally {
-      setLoading(false)
+  // ── Voice helper ───────────────────────────────────────────────
+  function speak(text) {
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      window.speechSynthesis.cancel()
+      window.speechSynthesis.speak(new SpeechSynthesisUtterance(text))
     }
   }
 
-  async function confirmOrder() {
+  // ── Open checkout ──────────────────────────────────────────────
+  function openCheckout() {
+    setCheckoutStep('location_choice')
+    setStreetAddress('')
+    setManualStreet(voiceAddress || '')
+    setBuildingDetails('')
+    setFullAddress('')
+    setPaymentMethod('cod')
+    setOrdered(null)
+    setError('')
+    setCheckoutOpen(true)
+    speak('Would you like to use your current GPS location or enter your address manually?')
+  }
+
+  // ── GPS flow ───────────────────────────────────────────────────
+  async function handleGPS() {
+    if (!navigator.geolocation) {
+      setError('GPS not supported on this device.')
+      return
+    }
+    setError('')
+    setLoading(true)
+    navigator.geolocation.getCurrentPosition(
+      async (position) => {
+        const { latitude, longitude } = position.coords
+        try {
+          const response = await fetch('/api/checkout/geocode', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept-Language': 'en-IN,en;q=0.9' },
+            body: JSON.stringify({ latitude, longitude })
+          })
+          if (!response.ok) {
+            const err = await response.json()
+            throw new Error(err.detail || 'Failed to convert location')
+          }
+          const geocoded = await response.json()
+          const addr = geocoded.address || `${geocoded.city}, ${geocoded.state} ${geocoded.postal_code}`.trim()
+          setStreetAddress(addr)
+          setCheckoutStep('building_details')
+          speak(`Your GPS location is ${addr}. Please tell your building name, flat number, and any nearby landmark.`)
+        } catch (err) {
+          setError(`Location error: ${err.message || 'Could not convert GPS coordinates'}`)
+        } finally {
+          setLoading(false)
+        }
+      },
+      () => {
+        setLoading(false)
+        setError('Could not access your location. Please enter your address manually.')
+      }
+    )
+  }
+
+  // ── Manual address → building details ─────────────────────────
+  function handleManualNext() {
+    const addr = manualStreet.trim()
+    if (!addr || addr.length < 5) {
+      setError('Please enter your street address.')
+      manualAddrRef.current?.focus()
+      return
+    }
+    setError('')
+    setStreetAddress(addr)
+    setCheckoutStep('building_details')
+    speak(`Got it. Please tell your building name, flat number, and any nearby landmark.`)
+  }
+
+  // ── Building details → address confirm ────────────────────────
+  function handleBuildingNext() {
+    const bld = buildingDetails.trim()
+    if (!bld || bld.length < 3) {
+      setError('Please enter your building name, flat number, or landmark.')
+      buildingRef.current?.focus()
+      return
+    }
+    setError('')
+    const combined = `${streetAddress} — ${bld}`
+    setFullAddress(combined)
+    setCheckoutStep('address_confirm')
+    speak(`Your delivery address is: ${combined}. Is this correct?`)
+  }
+
+  // ── Address confirmed → payment ────────────────────────────────
+  function handleAddressConfirm() {
+    setError('')
+    setCheckoutStep('payment')
+    speak('Please choose your payment method. Cash on delivery is selected by default.')
+  }
+
+  // ── Payment → order confirm ────────────────────────────────────
+  function handlePaymentNext() {
+    setCheckoutStep('order_confirm')
+    const label = paymentMethod === 'cod' ? 'Cash on Delivery' : 'UPI'
+    speak(`You have selected ${label}. Please review your order and tap Place Order.`)
+  }
+
+  // ── Place order ────────────────────────────────────────────────
+  async function handlePlaceOrder() {
     setError('')
     setLoading(true)
     try {
-      const result = await onPlaceOrder(address.trim(), paymentMethod)
+      const result = await onPlaceOrder(fullAddress, paymentMethod)
       setOrdered(result)
+      speak(`Order placed successfully! Your order number is ${result.order_number}.`)
     } catch (err) {
-      setError(err.message)
+      setError(err.message || 'Failed to place order. Please try again.')
     } finally {
       setLoading(false)
     }
   }
 
-  /* ── Order success screen ── */
+  // ── Back navigation ────────────────────────────────────────────
+  function handleBack() {
+    setError('')
+    switch (checkoutStep) {
+      case 'manual_address':   setCheckoutStep('location_choice'); speak('Would you like to use your current GPS location or enter your address manually?'); break
+      case 'building_details': setCheckoutStep('location_choice'); speak('Would you like to use your current GPS location or enter your address manually?'); break
+      case 'address_confirm':  setCheckoutStep('building_details'); speak('Please tell your building name, flat number, and any nearby landmark.'); break
+      case 'payment':          setCheckoutStep('address_confirm'); speak('Is this your delivery address?'); break
+      case 'order_confirm':    setCheckoutStep('payment'); speak('Please choose your payment method.'); break
+      default: break
+    }
+  }
+
+  // ── Step index helper ──────────────────────────────────────────
+  // manual_address is a sub-step of location_choice (index 0)
+  const STEPS = ['location_choice', 'building_details', 'address_confirm', 'payment', 'order_confirm']
+  const STEP_LABELS = ['Location', 'Building', 'Confirm', 'Payment', 'Order']
+  const stepIndex = checkoutStep === 'manual_address' ? 0 : STEPS.indexOf(checkoutStep)
+
+  // ══════════════════════════════════════════════════════════════
+  //  ORDER SUCCESS SCREEN (after order placed)
+  // ══════════════════════════════════════════════════════════════
   if (ordered) {
     return (
       <div className="cart-page-flipkart">
@@ -82,6 +208,258 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
     )
   }
 
+  // ══════════════════════════════════════════════════════════════
+  //  FULL-SCREEN CHECKOUT
+  // ══════════════════════════════════════════════════════════════
+  if (checkoutOpen) {
+    return (
+      <div className="checkout-fullpage">
+        {/* ── Progress bar ── */}
+        <div className="checkout-progress-bar">
+          <div className="checkout-progress-inner">
+            {STEPS.map((s, i) => (
+              <div
+                key={s}
+                className={
+                  'checkout-progress-step ' +
+                  (i < stepIndex ? 'checkout-step-done' : i === stepIndex ? 'checkout-step-active' : '')
+                }
+              >
+                <div className="checkout-progress-bubble">{i < stepIndex ? <CheckCircle size={14} /> : i + 1}</div>
+                <span className="checkout-progress-label">{STEP_LABELS[i]}</span>
+                {i < STEPS.length - 1 && <div className={`checkout-progress-line ${i < stepIndex ? 'done' : ''}`} />}
+              </div>
+            ))}
+          </div>
+          <div className="checkout-progress-text">Step {stepIndex + 1} of {STEPS.length}</div>
+        </div>
+
+        {/* ── Step content ── */}
+        <div className="checkout-step-content">
+
+          {/* Back button (not on location_choice step) */}
+          {checkoutStep !== 'location_choice' && !loading && (
+            <button className="checkout-back-btn" onClick={handleBack}>
+              <ArrowLeft size={16} /> Back
+            </button>
+          )}
+
+          {error && <p className="form-error checkout-error" role="alert">{error}</p>}
+
+          {/* ─────────────── Step 1: Location Choice ─────────────── */}
+          {checkoutStep === 'location_choice' && (
+            <div className="checkout-step-panel">
+              <h2 className="checkout-step-heading">Choose Your Location</h2>
+              <p className="checkout-step-subtext">How would you like to set your delivery address?</p>
+              <div className="location-choice-row">
+                <button
+                  className="location-choice-btn"
+                  onClick={handleGPS}
+                  disabled={loading}
+                >
+                  <span className="location-choice-icon">📍</span>
+                  <strong>{loading ? 'Getting location…' : 'Use GPS'}</strong>
+                  <small>Automatically detect your current location</small>
+                </button>
+                <button
+                  className="location-choice-btn"
+                  onClick={() => {
+                    setError('')
+                    setCheckoutStep('building_details')
+                    // mark that user chose manual — streetAddress will be set from input
+                    setStreetAddress('')
+                    // show manual input inside building_details step by using a sub-flag
+                    // actually we'll navigate to a manual address entry first
+                    setCheckoutStep('manual_address')
+                    speak('Please type your street address.')
+                  }}
+                  disabled={loading}
+                >
+                  <span className="location-choice-icon">✏️</span>
+                  <strong>Enter Manually</strong>
+                  <small>Type your delivery address</small>
+                </button>
+              </div>
+              <button
+                className="checkout-cancel-btn"
+                onClick={() => setCheckoutOpen(false)}
+              >
+                ← Back to Cart
+              </button>
+            </div>
+          )}
+
+          {/* ─────────────── Step 1b: Manual Address Entry ────────── */}
+          {checkoutStep === 'manual_address' && (
+            <div className="checkout-step-panel">
+              <h2 className="checkout-step-heading">Enter Your Street Address</h2>
+              <p className="checkout-step-subtext">Type your house number, street, city, state, and postal code.</p>
+              <div className="form-group">
+                <label htmlFor="manual-street">
+                  <MapPin size={14} /> Street Address
+                </label>
+                <textarea
+                  id="manual-street"
+                  ref={manualAddrRef}
+                  value={manualStreet}
+                  onChange={e => setManualStreet(e.target.value)}
+                  placeholder="e.g. 123, MG Road, Bengaluru, Karnataka 560001"
+                  rows={4}
+                  className={voiceAddress ? 'voice-filled' : ''}
+                />
+                {voiceAddress && <span className="voice-badge"><Mic size={11} /> Filled by voice</span>}
+              </div>
+              <button className="btn-primary full checkout-next-btn" onClick={handleManualNext}>
+                Continue <ArrowRight size={16} />
+              </button>
+            </div>
+          )}
+
+          {/* ─────────────── Step 2: Building Details ─────────────── */}
+          {checkoutStep === 'building_details' && (
+            <div className="checkout-step-panel">
+              <h2 className="checkout-step-heading">Building &amp; Flat Details</h2>
+              {streetAddress && (
+                <div className="checkout-detected-address">
+                  <MapPin size={14} />
+                  <span>{streetAddress}</span>
+                </div>
+              )}
+              <p className="checkout-step-subtext">
+                Please add your building name, flat number, and a nearby landmark so the delivery person can find you.
+              </p>
+              <div className="form-group">
+                <label htmlFor="building-details">
+                  Building / Flat / Landmark
+                </label>
+                <textarea
+                  id="building-details"
+                  ref={buildingRef}
+                  value={buildingDetails}
+                  onChange={e => setBuildingDetails(e.target.value)}
+                  placeholder="e.g. Sunshine Apartments, Flat 302, Near Big Bazaar"
+                  rows={3}
+                />
+              </div>
+              <button className="btn-primary full checkout-next-btn" onClick={handleBuildingNext}>
+                Continue <ArrowRight size={16} />
+              </button>
+            </div>
+          )}
+
+          {/* ─────────────── Step 3: Address Confirm ──────────────── */}
+          {checkoutStep === 'address_confirm' && (
+            <div className="checkout-step-panel">
+              <h2 className="checkout-step-heading">Confirm Delivery Address</h2>
+              <p className="checkout-step-subtext">Is this where you want your order delivered?</p>
+              <div className="checkout-address-box">
+                <MapPin size={18} />
+                <p>{fullAddress}</p>
+              </div>
+              <div className="checkout-confirm-actions">
+                <button className="btn-primary checkout-next-btn" onClick={handleAddressConfirm}>
+                  <CheckCircle size={16} /> Yes, this is correct
+                </button>
+                <button
+                  className="btn-secondary"
+                  onClick={() => {
+                    setError('')
+                    setCheckoutStep('building_details')
+                    speak('Please edit your building details.')
+                  }}
+                >
+                  ✏️ Edit Address
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* ─────────────── Step 4: Payment ──────────────────────── */}
+          {checkoutStep === 'payment' && (
+            <div className="checkout-step-panel">
+              <h2 className="checkout-step-heading">Payment Method</h2>
+              <p className="checkout-step-subtext">Select how you would like to pay for your order.</p>
+              <div className="payment-options checkout-payment-options">
+                <label className={`payment-option ${paymentMethod === 'cod' ? 'selected' : ''}`}>
+                  <input
+                    type="radio"
+                    name="checkout-payment"
+                    value="cod"
+                    checked={paymentMethod === 'cod'}
+                    onChange={e => setPaymentMethod(e.target.value)}
+                  />
+                  <span>
+                    <strong>💵 Cash on Delivery</strong>
+                    <small>Pay when your order arrives — no payment needed now</small>
+                  </span>
+                </label>
+                <label className={`payment-option ${paymentMethod === 'upi' ? 'selected' : ''}`}>
+                  <input
+                    type="radio"
+                    name="checkout-payment"
+                    value="upi"
+                    checked={paymentMethod === 'upi'}
+                    onChange={e => setPaymentMethod(e.target.value)}
+                  />
+                  <span>
+                    <strong>📲 UPI</strong>
+                    <small>Pay instantly via any UPI app</small>
+                  </span>
+                </label>
+              </div>
+              <button className="btn-primary full checkout-next-btn" onClick={handlePaymentNext}>
+                Continue <ArrowRight size={16} />
+              </button>
+            </div>
+          )}
+
+          {/* ─────────────── Step 5: Order Confirm ────────────────── */}
+          {checkoutStep === 'order_confirm' && (
+            <div className="checkout-step-panel">
+              <h2 className="checkout-step-heading">Review &amp; Place Order</h2>
+              <p className="checkout-step-subtext">Check your order details before placing.</p>
+
+              <div className="checkout-order-summary">
+                <div className="checkout-summary-row">
+                  <span className="checkout-summary-label">Deliver to</span>
+                  <span className="checkout-summary-value">{fullAddress}</span>
+                </div>
+                <div className="checkout-summary-row">
+                  <span className="checkout-summary-label">Payment</span>
+                  <span className="checkout-summary-value">
+                    {paymentMethod === 'cod' ? '💵 Cash on Delivery' : '📲 UPI'}
+                  </span>
+                </div>
+                <div className="checkout-summary-row">
+                  <span className="checkout-summary-label">Items</span>
+                  <span className="checkout-summary-value">{count} {count === 1 ? 'item' : 'items'}</span>
+                </div>
+                <div className="checkout-summary-row checkout-summary-total">
+                  <span className="checkout-summary-label">Total</span>
+                  <span className="checkout-summary-value">₹{total.toLocaleString('en-IN')}</span>
+                </div>
+              </div>
+
+              {error && <p className="form-error" role="alert">{error}</p>}
+
+              <button
+                className="btn-primary full checkout-place-btn"
+                onClick={handlePlaceOrder}
+                disabled={loading}
+              >
+                {loading ? 'Placing Order…' : `Place Order — ₹${total.toLocaleString('en-IN')}`}
+              </button>
+            </div>
+          )}
+
+        </div>
+      </div>
+    )
+  }
+
+  // ══════════════════════════════════════════════════════════════
+  //  NORMAL CART PAGE
+  // ══════════════════════════════════════════════════════════════
   return (
     <div className="cart-page-flipkart">
       {/* Breadcrumb */}
@@ -160,7 +538,7 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
               ))}
             </section>
 
-            {/* Price Details */}
+            {/* Price Details Sidebar */}
             <aside className="price-details-sidebar">
               <div className="price-details-card">
                 <h2>Price Details</h2>
@@ -192,7 +570,6 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                 </div>
               )}
 
-              {/* Checkout Form */}
               {!user ? (
                 <div className="checkout-login-card">
                   <p>Please sign in to place your order.</p>
@@ -201,144 +578,9 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                   </button>
                 </div>
               ) : (
-                <form onSubmit={handleOrder} className="checkout-form">
-                  <h2>Delivery Details</h2>
-                  
-                  {/* GPS Permission Step */}
-                  <div className="form-group">
-                    <label>
-                      <MapPin size={14} /> Location Permission
-                    </label>
-                    <p style={{fontSize: '12px', color: 'var(--text-secondary)', margin: '0 0 8px 0'}}>
-                      We can use your GPS location as delivery address for faster checkout.
-                    </p>
-                    <div style={{display: 'flex', gap: '8px'}}>
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        onClick={async () => {
-                          if (!navigator.geolocation) {
-                            setError('GPS not supported on this device')
-                            return
-                          }
-                          setLoading(true)
-                          navigator.geolocation.getCurrentPosition(
-                            async (position) => {
-                              const { latitude, longitude } = position.coords
-                              try {
-                                // Convert coordinates to readable address
-                                const response = await fetch('/api/checkout/geocode', {
-                                  method: 'POST',
-                                  headers: {
-                                    'Content-Type': 'application/json',
-                                    'Accept-Language': 'en-IN,en;q=0.9'
-                                  },
-                                  body: JSON.stringify({latitude, longitude})
-                                })
-                                
-                                if (!response.ok) {
-                                  const errorData = await response.json()
-                                  throw new Error(errorData.detail || 'Failed to convert location')
-                                }
-                                
-                                const geocoded = await response.json()
-                                // Format: "Address, City, State Postal"
-                                const readableAddress = geocoded.address || `${geocoded.city}, ${geocoded.state} ${geocoded.postal_code}`.trim()
-                                setAddress(readableAddress)
-                                setCheckoutStep('payment')
-                              } catch (err) {
-                                setError(`Location error: ${err.message || 'Could not convert GPS coordinates'}`)
-                              } finally {
-                                setLoading(false)
-                              }
-                            },
-                            () => {
-                              setLoading(false)
-                              setError('Could not access your location. Please enter address manually.')
-                            }
-                          )
-                        }}
-                        disabled={loading}
-                        style={{flex: 1}}
-                      >
-                        {loading ? 'Getting location...' : 'Use GPS'}
-                      </button>
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        onClick={() => setCheckoutStep('form')}
-                        style={{flex: 1}}
-                      >
-                        Enter Manually
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Address Input */}
-                  <div className="form-group">
-                    <label htmlFor="delivery-addr">
-                      <MapPin size={14} /> Full Address
-                    </label>
-                    <textarea
-                      id="delivery-addr"
-                      ref={addrRef}
-                      value={address}
-                      onChange={e => setAddress(e.target.value)}
-                      placeholder="House number, street, city, state, postal code"
-                      rows={4}
-                      required
-                      className={voiceAddress ? 'voice-filled' : ''}
-                    />
-                    {voiceAddress && <span className="voice-badge"><Mic size={11} /> Filled by voice</span>}
-                  </div>
-
-                  {error && <p className="form-error" role="alert">{error}</p>}
-
-                  {!reviewing ? (
-                    <>
-                      <div className="payment-options">
-                        <h3>Payment Method</h3>
-                        <label className={paymentMethod === 'cod' ? 'payment-option selected' : 'payment-option'}>
-                          <input type="radio" name="payment" value="cod" checked={paymentMethod === 'cod'} onChange={e => setPaymentMethod(e.target.value)} />
-                          <span><strong>Cash on Delivery</strong><small>Pay when your order arrives</small></span>
-                        </label>
-                        <label className={paymentMethod === 'upi' ? 'payment-option selected' : 'payment-option'}>
-                          <input type="radio" name="payment" value="upi" checked={paymentMethod === 'upi'} onChange={e => setPaymentMethod(e.target.value)} />
-                          <span><strong>UPI</strong><small>Pay instantly via UPI</small></span>
-                        </label>
-                        <label className={paymentMethod === 'card' ? 'payment-option selected' : 'payment-option'}>
-                          <input type="radio" name="payment" value="card" checked={paymentMethod === 'card'} onChange={e => setPaymentMethod(e.target.value)} />
-                          <span><strong>Credit/Debit Card</strong><small>Secure payment</small></span>
-                        </label>
-                      </div>
-                      <button type="submit" className="btn-primary full" disabled={loading}>
-                        {loading ? 'Processing…' : 'Review Order'}
-                      </button>
-                    </>
-                  ) : (
-                    <div className="order-review">
-                      <h3><CheckCircle size={17} /> Review Your Order</h3>
-                      <div className="review-item">
-                        <strong>Deliver to:</strong>
-                        <span>{address}</span>
-                      </div>
-                      <div className="review-item">
-                        <strong>Payment:</strong>
-                        <span>{paymentMethod === 'cod' ? 'Cash on Delivery' : paymentMethod === 'upi' ? 'UPI' : 'Card'}</span>
-                      </div>
-                      <div className="review-item">
-                        <strong>Total:</strong>
-                        <span>₹{total.toLocaleString('en-IN')}</span>
-                      </div>
-                      <button type="button" className="btn-primary full" onClick={confirmOrder} disabled={loading}>
-                        {loading ? 'Placing Order…' : `Place Order — ₹${total.toLocaleString('en-IN')}`}
-                      </button>
-                      <button type="button" className="btn-secondary full" onClick={() => setReviewing(false)} disabled={loading}>
-                        Edit Details
-                      </button>
-                    </div>
-                  )}
-                </form>
+                <button className="btn-primary full checkout-open-btn" onClick={openCheckout}>
+                  Proceed to Checkout <ArrowRight size={16} />
+                </button>
               )}
             </aside>
           </div>
