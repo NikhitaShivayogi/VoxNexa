@@ -6,7 +6,7 @@ import '../CartPage.css'
  * CartPage — Cart + Full-Screen 5-Step Checkout
  * Props: cart, user, onUpdateQty, onRemove, onPlaceOrder, onNavigate, voiceStatus, echoMessage, voiceAddress, triggerCheckout
  */
-export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrder, onNavigate, voiceStatus, echoMessage, voiceAddress, triggerCheckout }) {
+export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrder, onNavigate, voiceStatus, echoMessage, voiceAddress, triggerCheckout, onCheckoutClose }) {
   // Checkout open/close
   const [checkoutOpen, setCheckoutOpen] = useState(false)
 
@@ -55,10 +55,17 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
   const discount = subtotal - total
 
   // ── Voice helper ───────────────────────────────────────────────
-  function speak(text) {
+  function speak(text, onEnd) {
     if (typeof window !== 'undefined' && window.speechSynthesis) {
       window.speechSynthesis.cancel()
-      window.speechSynthesis.speak(new SpeechSynthesisUtterance(text))
+      const utt = new SpeechSynthesisUtterance(text)
+      if (onEnd) {
+        utt.onend = onEnd
+        utt.onerror = onEnd
+      }
+      window.speechSynthesis.speak(utt)
+    } else if (onEnd) {
+      onEnd()
     }
   }
 
@@ -101,7 +108,20 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
       const transcript = event.results[0][0].transcript.trim()
       if (!transcript) return
 
-      if (target === 'building') {
+      if (target === 'location_choice') {
+        const lower = transcript.toLowerCase()
+        if (/\b(gps|location|current|detect|automatic)\b/.test(lower)) {
+          handleGPS()
+        } else if (/\b(manual|manually|type|enter|address)\b/.test(lower)) {
+          setError('')
+          setStreetAddress('')
+          setCheckoutStep('manual_address')
+          speak(
+            'Please type or say your street address.',
+            () => { setTimeout(() => startCheckoutMic('manual'), 300) }
+          )
+        }
+      } else if (target === 'building') {
         setBuildingDetails(prev => prev ? prev + ' ' + transcript : transcript)
       } else if (target === 'manual') {
         setManualStreet(prev => prev ? prev + ' ' + transcript : transcript)
@@ -112,7 +132,10 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
         } else if (/\b(no|nope|wrong|change|edit|back)\b/.test(lower)) {
           setError('')
           setCheckoutStep('building_details')
-          speak('Please edit your building details.')
+          speak(
+            'Please edit your building details.',
+            () => { setTimeout(() => startCheckoutMic('building'), 300) }
+          )
         }
       }
 
@@ -154,7 +177,10 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
     setOrdered(null)
     setError('')
     setCheckoutOpen(true)
-    speak('Would you like to use your current GPS location or enter your address manually?')
+    speak(
+      'Would you like to use your current GPS location or enter your address manually?',
+      () => { setTimeout(() => startCheckoutMic('location_choice'), 300) }
+    )
   }
 
   // ── GPS flow ───────────────────────────────────────────────────
@@ -182,7 +208,10 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
           const addr = geocoded.address || `${geocoded.city}, ${geocoded.state} ${geocoded.postal_code}`.trim()
           setStreetAddress(addr)
           setCheckoutStep('building_details')
-          speak(`Your GPS location is ${addr}. Please tell your building name, flat number, and any nearby landmark.`)
+          speak(
+            `Your GPS location is ${addr}. Please tell your building name, flat number, and any nearby landmark.`,
+            () => { setTimeout(() => startCheckoutMic('building'), 300) }
+          )
         } catch (err) {
           setError(`Location error: ${err.message || 'Could not convert GPS coordinates'}`)
         } finally {
@@ -207,7 +236,10 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
     setError('')
     setStreetAddress(addr)
     setCheckoutStep('building_details')
-    speak(`Got it. Please tell your building name, flat number, and any nearby landmark.`)
+    speak(
+      `Got it. Please tell your building name, flat number, and any nearby landmark.`,
+      () => { setTimeout(() => startCheckoutMic('building'), 300) }
+    )
   }
 
   // ── Building details → address confirm ────────────────────────
@@ -222,7 +254,10 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
     const combined = `${streetAddress} — ${bld}`
     setFullAddress(combined)
     setCheckoutStep('address_confirm')
-    speak(`Your delivery address is: ${combined}. Is this correct?`)
+    speak(
+      `Your delivery address is: ${combined}. Is this correct?`,
+      () => { setTimeout(() => startCheckoutMic('confirm'), 300) }
+    )
   }
 
   // ── Address confirmed → payment ────────────────────────────────
@@ -247,6 +282,7 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
       const result = await onPlaceOrder(fullAddress, paymentMethod)
       setOrdered(result)
       speak(`Order placed successfully! Your order number is ${result.order_number}.`)
+      onCheckoutClose && onCheckoutClose()
     } catch (err) {
       setError(err.message || 'Failed to place order. Please try again.')
     } finally {
@@ -258,10 +294,10 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
   function handleBack() {
     setError('')
     switch (checkoutStep) {
-      case 'manual_address':   setCheckoutStep('location_choice'); speak('Would you like to use your current GPS location or enter your address manually?'); break
-      case 'building_details': setCheckoutStep('location_choice'); speak('Would you like to use your current GPS location or enter your address manually?'); break
-      case 'address_confirm':  setCheckoutStep('building_details'); speak('Please tell your building name, flat number, and any nearby landmark.'); break
-      case 'payment':          setCheckoutStep('address_confirm'); speak('Is this your delivery address?'); break
+      case 'manual_address':   setCheckoutStep('location_choice'); speak('Would you like to use your current GPS location or enter your address manually?', () => { setTimeout(() => startCheckoutMic('location_choice'), 300) }); break
+      case 'building_details': setCheckoutStep('location_choice'); speak('Would you like to use your current GPS location or enter your address manually?', () => { setTimeout(() => startCheckoutMic('location_choice'), 300) }); break
+      case 'address_confirm':  setCheckoutStep('building_details'); speak('Please tell your building name, flat number, and any nearby landmark.', () => { setTimeout(() => startCheckoutMic('building'), 300) }); break
+      case 'payment':          setCheckoutStep('address_confirm'); speak('Is this your delivery address?', () => { setTimeout(() => startCheckoutMic('confirm'), 300) }); break
       case 'order_confirm':    setCheckoutStep('payment'); speak('Please choose your payment method.'); break
       default: break
     }
@@ -358,24 +394,38 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                   className="location-choice-btn"
                   onClick={() => {
                     setError('')
-                    setCheckoutStep('building_details')
-                    // mark that user chose manual — streetAddress will be set from input
                     setStreetAddress('')
-                    // show manual input inside building_details step by using a sub-flag
-                    // actually we'll navigate to a manual address entry first
                     setCheckoutStep('manual_address')
-                    speak('Please type your street address.')
+                    speak(
+                      'Please type or say your street address.',
+                      () => { setTimeout(() => startCheckoutMic('manual'), 300) }
+                    )
                   }}
                   disabled={loading}
                 >
                   <span className="location-choice-icon">✏️</span>
                   <strong>Enter Manually</strong>
-                  <small>Type your delivery address</small>
+                  <small>Type or speak your delivery address</small>
                 </button>
               </div>
+
+              {/* Mic for Step 1 — listens for "GPS" or "manual" */}
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', marginTop: '16px', gap: '8px' }}>
+                <button
+                  className={`checkout-mic-btn${checkoutListening && checkoutMicTarget === 'location_choice' ? ' listening' : ''}`}
+                  onClick={() => startCheckoutMic('location_choice')}
+                  title="Say 'GPS' or 'manual'"
+                >
+                  {checkoutListening && checkoutMicTarget === 'location_choice' ? <MicOff size={20} /> : <Mic size={20} />}
+                </button>
+                <small style={{ color: '#64748b', fontSize: '12px' }}>
+                  {checkoutListening && checkoutMicTarget === 'location_choice' ? 'Listening… say "GPS" or "manual"' : 'Tap mic and say "GPS" or "manual"'}
+                </small>
+              </div>
+
               <button
                 className="checkout-cancel-btn"
-                onClick={() => { stopCheckoutMic(); setCheckoutOpen(false) }}
+                onClick={() => { stopCheckoutMic(); setCheckoutOpen(false); onCheckoutClose && onCheckoutClose() }}
               >
                 ← Back to Cart
               </button>
@@ -488,7 +538,10 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                   onClick={() => {
                     setError('')
                     setCheckoutStep('building_details')
-                    speak('Please edit your building details.')
+                    speak(
+                      'Please edit your building details.',
+                      () => { setTimeout(() => startCheckoutMic('building'), 300) }
+                    )
                   }}
                 >
                   ✏️ Edit Address

@@ -315,6 +315,9 @@ export default function App() {
   /* voice-collected fields passed to page forms */
   const [voiceFields, setVoiceFields]   = useState({})   /* { name, email, address } */
   const [voiceAddress, setVoiceAddress] = useState('')
+  const [triggerCheckout, setTriggerCheckout] = useState(0)  /* increment to signal CartPage to open checkout */
+  const [checkoutActive, setCheckoutActive] = useState(false) /* true while CartPage checkout is open */
+  const checkoutActiveRef = useRef(false) /* ref version for use inside closures */
 
   /* refs for use in closures */
   const micTracksRef          = useRef([])   // mic audio tracks — muted while Echo speaks
@@ -520,6 +523,14 @@ export default function App() {
   function speakWithBrowser(text, onEnd) {
     return new Promise((resolve) => {
       if(!text || !text.trim()) {
+        onEnd?.()
+        resolve()
+        return
+      }
+
+      // Silence App.jsx voice completely when checkout is active
+      if (checkoutActiveRef.current) {
+        console.log('🔇 Checkout active — App.jsx speech suppressed')
         onEnd?.()
         resolve()
         return
@@ -991,15 +1002,26 @@ export default function App() {
   function startFlow(name, skipNav=false) {
     if(flowSubmittedRef.current) return // prevent double-start
     flowData.current={}; flowSubmittedRef.current=false
+
+    // Always signal CartPage to open full-screen checkout UI
+    if(name==='checkout') {
+      nav('cart')
+      // Stop App.jsx voice completely — CartPage handles everything during checkout
+      window.speechSynthesis.cancel()
+      if(recognitionRef.current) { recognitionRef.current.stop(); recognitionRef.current = null }
+      setListening(false); setVoiceStatus('idle')
+      checkoutActiveRef.current = true
+      setCheckoutActive(true)
+      setTimeout(() => setTriggerCheckout(n => n + 1), 150)
+      return  // CartPage handles the full checkout flow
+    }
+
     setVoiceFlow(name); setFlowStep(0)
     voiceFlowRef.current=name; flowStepRef.current=0
     flowArmedRef.current=true; flowBlockedRef.current=true
-    // DON'T clear voiceFields here - preserve previously captured fields for re-displays
-    // voiceFields will naturally persist in LoginPage/RegisterPage via useEffect
     if(!skipNav) {
       if(name==='register') nav('register')
       else if(name==='login') nav('login')
-      else if(name==='checkout') nav('cart')
     }
     const firstField = FLOWS[name][0]
     const question = FLOW_Q[name][firstField]
@@ -1655,6 +1677,12 @@ export default function App() {
   /* ── text/type fallback intent router ── */
   function handleInput(text) {
     if(!text.trim()) return
+
+    // Block ALL voice processing while CartPage checkout is active
+    if(checkoutActiveRef.current) {
+      console.log('🛑 Checkout active — App.jsx ignoring voice input:', text)
+      return
+    }
     
     console.log('🎤 Voice input received:', text)
     
@@ -1903,23 +1931,16 @@ export default function App() {
       // Start checkout flow - immediate response without blocking
       console.log('🚀 Starting checkout flow...')
       
-      // ✅ CRITICAL FIX: Immediately respond to user AND navigate (non-blocking)
-      pushAI('Starting checkout...')
-      
-      // ✅ Navigate immediately (triggers UI update)
+      // Navigate to cart and trigger CartPage full-screen checkout
       nav('cart')
-      
-      // ✅ Speak response (fire and forget - doesn't block UI)
-      speakWithBrowser('Starting checkout...', () => {
-        console.log('✅ Speech complete')
-      })
-      
-      // ✅ Start the flow AFTER navigation (200ms delay ensures cart page is loaded)
-      setTimeout(() => {
-        console.log('✅ Starting flow checkout after navigation')
-        startFlow('checkout', true)  // skipNav=true since we already navigated to cart
-      }, 200)
-      
+      pushAI('Starting checkout...')
+      // Stop App.jsx voice completely — CartPage handles everything during checkout
+      window.speechSynthesis.cancel()
+      if(recognitionRef.current) { recognitionRef.current.stop(); recognitionRef.current = null }
+      setListening(false); setVoiceStatus('idle')
+      checkoutActiveRef.current = true
+      setCheckoutActive(true)
+      setTimeout(() => setTriggerCheckout(n => n + 1), 150)
       return
     }
 
@@ -2050,6 +2071,12 @@ export default function App() {
 
 
   async function doSearch(text) {
+    // Block AI search/speech completely while checkout is active
+    if (checkoutActiveRef.current) {
+      console.log('🔇 Checkout active — doSearch suppressed')
+      return
+    }
+
     // Add typing indicator message
     const typingId = Date.now()
     setMessages(m => [...m, { from: 'ai', text: '...', id: typingId, typing: true }])
@@ -2095,6 +2122,14 @@ export default function App() {
       while (true) {
         const { done, value } = await reader.read()
         if (done) break
+
+        // Stop streaming if checkout became active mid-stream
+        if (checkoutActiveRef.current) {
+          console.log('🔇 Checkout active — stopping SSE stream mid-read')
+          reader.cancel().catch(() => {})
+          setMessages(m => m.filter(msg => msg.id !== typingId && msg.id !== currentMessageId))
+          return
+        }
 
         const chunk = decoder.decode(value, { stream: true })
         const lines = chunk.split('\n')
@@ -3395,8 +3430,8 @@ export default function App() {
     <div className={`app-shell page-${page}${user ? ' has-user' : ' has-guest'}`}>
       <a className="skip-link" href="#top">Skip to main content</a>
       <Header/>
-      {!['home', 'register', 'login'].includes(page) && <CompanionBar/>}
-      <FlowBar/>
+      {!['home', 'register', 'login'].includes(page) && !checkoutActive && <CompanionBar/>}
+      {!checkoutActive && <FlowBar/>}
 
       {page==='home'     && <HomePage/>}
       {page==='products' && (
@@ -3479,6 +3514,11 @@ export default function App() {
           voiceStatus={voiceStatus}
           echoMessage={lastEchoMsg}
           voiceAddress={voiceAddress}
+          triggerCheckout={triggerCheckout}
+          onCheckoutClose={() => {
+            checkoutActiveRef.current = false
+            setCheckoutActive(false)
+          }}
         />
       )}
 
