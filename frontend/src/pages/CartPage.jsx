@@ -1,12 +1,12 @@
-import { useRef, useState } from 'react'
-import { ArrowLeft, ArrowRight, CheckCircle, MapPin, Mic, Minus, Package, Plus, ShoppingBag, Trash2 } from 'lucide-react'
+import { useRef, useState, useEffect, useCallback } from 'react'
+import { ArrowLeft, ArrowRight, CheckCircle, MapPin, Mic, MicOff, Minus, Package, Plus, ShoppingBag, Trash2 } from 'lucide-react'
 import '../CartPage.css'
 
 /**
  * CartPage — Cart + Full-Screen 5-Step Checkout
- * Props: cart, user, onUpdateQty, onRemove, onPlaceOrder, onNavigate, voiceStatus, echoMessage, voiceAddress
+ * Props: cart, user, onUpdateQty, onRemove, onPlaceOrder, onNavigate, voiceStatus, echoMessage, voiceAddress, triggerCheckout
  */
-export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrder, onNavigate, voiceStatus, echoMessage, voiceAddress }) {
+export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrder, onNavigate, voiceStatus, echoMessage, voiceAddress, triggerCheckout }) {
   // Checkout open/close
   const [checkoutOpen, setCheckoutOpen] = useState(false)
 
@@ -33,6 +33,18 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
   const manualAddrRef = useRef(null)
   const buildingRef = useRef(null)
 
+  // Checkout mic state
+  const [checkoutListening, setCheckoutListening] = useState(false)
+  const [checkoutMicTarget, setCheckoutMicTarget] = useState(null) // 'building' | 'manual' | 'confirm'
+  const checkoutRecognitionRef = useRef(null)
+
+  // Open checkout when App.jsx signals via triggerCheckout prop
+  useEffect(() => {
+    if (triggerCheckout && triggerCheckout > 0) {
+      openCheckout()
+    }
+  }, [triggerCheckout])
+
   // Auto-fill address from voice prop
   if (voiceAddress && voiceAddress !== manualStreet) setManualStreet(voiceAddress)
 
@@ -50,8 +62,89 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
     }
   }
 
+  // ── Checkout mic ───────────────────────────────────────────────
+  function stopCheckoutMic() {
+    if (checkoutRecognitionRef.current) {
+      checkoutRecognitionRef.current.stop()
+      checkoutRecognitionRef.current = null
+    }
+    setCheckoutListening(false)
+    setCheckoutMicTarget(null)
+  }
+
+  function startCheckoutMic(target) {
+    // If already listening for this target, stop it (toggle off)
+    if (checkoutListening && checkoutMicTarget === target) {
+      stopCheckoutMic()
+      return
+    }
+    // Stop any existing session
+    stopCheckoutMic()
+
+    if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
+      setError('Voice recognition is not supported in your browser. Please use Chrome or Edge.')
+      return
+    }
+
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
+    const recognition = new SpeechRecognition()
+    recognition.lang = 'en-IN'
+    recognition.continuous = false
+    recognition.interimResults = false
+
+    recognition.onstart = () => {
+      setCheckoutListening(true)
+      setCheckoutMicTarget(target)
+    }
+
+    recognition.onresult = (event) => {
+      const transcript = event.results[0][0].transcript.trim()
+      if (!transcript) return
+
+      if (target === 'building') {
+        setBuildingDetails(prev => prev ? prev + ' ' + transcript : transcript)
+      } else if (target === 'manual') {
+        setManualStreet(prev => prev ? prev + ' ' + transcript : transcript)
+      } else if (target === 'confirm') {
+        const lower = transcript.toLowerCase()
+        if (/\b(yes|correct|right|ok|okay|confirm|yep|yeah)\b/.test(lower)) {
+          handleAddressConfirm()
+        } else if (/\b(no|nope|wrong|change|edit|back)\b/.test(lower)) {
+          setError('')
+          setCheckoutStep('building_details')
+          speak('Please edit your building details.')
+        }
+      }
+
+      setCheckoutListening(false)
+      setCheckoutMicTarget(null)
+      checkoutRecognitionRef.current = null
+    }
+
+    recognition.onerror = () => {
+      setCheckoutListening(false)
+      setCheckoutMicTarget(null)
+      checkoutRecognitionRef.current = null
+    }
+
+    recognition.onend = () => {
+      setCheckoutListening(false)
+      setCheckoutMicTarget(null)
+      checkoutRecognitionRef.current = null
+    }
+
+    checkoutRecognitionRef.current = recognition
+    recognition.start()
+  }
+
+  // Clean up mic on unmount or checkout close
+  useEffect(() => {
+    return () => stopCheckoutMic()
+  }, [])
+
   // ── Open checkout ──────────────────────────────────────────────
   function openCheckout() {
+    stopCheckoutMic()
     setCheckoutStep('location_choice')
     setStreetAddress('')
     setManualStreet(voiceAddress || '')
@@ -282,7 +375,7 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
               </div>
               <button
                 className="checkout-cancel-btn"
-                onClick={() => setCheckoutOpen(false)}
+                onClick={() => { stopCheckoutMic(); setCheckoutOpen(false) }}
               >
                 ← Back to Cart
               </button>
@@ -298,16 +391,31 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                 <label htmlFor="manual-street">
                   <MapPin size={14} /> Street Address
                 </label>
-                <textarea
-                  id="manual-street"
-                  ref={manualAddrRef}
-                  value={manualStreet}
-                  onChange={e => setManualStreet(e.target.value)}
-                  placeholder="e.g. 123, MG Road, Bengaluru, Karnataka 560001"
-                  rows={4}
-                  className={voiceAddress ? 'voice-filled' : ''}
-                />
+                <div className="checkout-input-row">
+                  <textarea
+                    id="manual-street"
+                    ref={manualAddrRef}
+                    value={manualStreet}
+                    onChange={e => setManualStreet(e.target.value)}
+                    placeholder="e.g. 123, MG Road, Bengaluru, Karnataka 560001"
+                    rows={4}
+                    className={voiceAddress ? 'voice-filled' : ''}
+                  />
+                  <button
+                    type="button"
+                    className={`checkout-mic-btn${checkoutListening && checkoutMicTarget === 'manual' ? ' listening' : ''}`}
+                    onClick={() => startCheckoutMic('manual')}
+                    aria-label={checkoutListening && checkoutMicTarget === 'manual' ? 'Stop listening' : 'Speak your address'}
+                    title={checkoutListening && checkoutMicTarget === 'manual' ? 'Tap to stop' : 'Tap to speak'}
+                  >
+                    {checkoutListening && checkoutMicTarget === 'manual' ? <MicOff size={18} /> : <Mic size={18} />}
+                  </button>
+                </div>
                 {voiceAddress && <span className="voice-badge"><Mic size={11} /> Filled by voice</span>}
+                <span className={`checkout-mic-hint${checkoutListening && checkoutMicTarget === 'manual' ? ' active' : ''}`}>
+                  <Mic size={11} />
+                  {checkoutListening && checkoutMicTarget === 'manual' ? 'Listening… speak your address' : 'Tap mic to speak your address'}
+                </span>
               </div>
               <button className="btn-primary full checkout-next-btn" onClick={handleManualNext}>
                 Continue <ArrowRight size={16} />
@@ -332,14 +440,29 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                 <label htmlFor="building-details">
                   Building / Flat / Landmark
                 </label>
-                <textarea
-                  id="building-details"
-                  ref={buildingRef}
-                  value={buildingDetails}
-                  onChange={e => setBuildingDetails(e.target.value)}
-                  placeholder="e.g. Sunshine Apartments, Flat 302, Near Big Bazaar"
-                  rows={3}
-                />
+                <div className="checkout-input-row">
+                  <textarea
+                    id="building-details"
+                    ref={buildingRef}
+                    value={buildingDetails}
+                    onChange={e => setBuildingDetails(e.target.value)}
+                    placeholder="e.g. Sunshine Apartments, Flat 302, Near Big Bazaar"
+                    rows={3}
+                  />
+                  <button
+                    type="button"
+                    className={`checkout-mic-btn${checkoutListening && checkoutMicTarget === 'building' ? ' listening' : ''}`}
+                    onClick={() => startCheckoutMic('building')}
+                    aria-label={checkoutListening && checkoutMicTarget === 'building' ? 'Stop listening' : 'Speak building details'}
+                    title={checkoutListening && checkoutMicTarget === 'building' ? 'Tap to stop' : 'Tap to speak'}
+                  >
+                    {checkoutListening && checkoutMicTarget === 'building' ? <MicOff size={18} /> : <Mic size={18} />}
+                  </button>
+                </div>
+                <span className={`checkout-mic-hint${checkoutListening && checkoutMicTarget === 'building' ? ' active' : ''}`}>
+                  <Mic size={11} />
+                  {checkoutListening && checkoutMicTarget === 'building' ? 'Listening… speak your building details' : 'Tap mic to speak'}
+                </span>
               </div>
               <button className="btn-primary full checkout-next-btn" onClick={handleBuildingNext}>
                 Continue <ArrowRight size={16} />
@@ -370,6 +493,19 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                 >
                   ✏️ Edit Address
                 </button>
+                <button
+                  type="button"
+                  className={`checkout-mic-btn${checkoutListening && checkoutMicTarget === 'confirm' ? ' listening' : ''}`}
+                  onClick={() => startCheckoutMic('confirm')}
+                  aria-label={checkoutListening && checkoutMicTarget === 'confirm' ? 'Stop listening' : 'Say yes or no'}
+                  title={checkoutListening && checkoutMicTarget === 'confirm' ? 'Tap to stop' : 'Say "yes" to confirm or "no" to edit'}
+                  style={{ alignSelf: 'center' }}
+                >
+                  {checkoutListening && checkoutMicTarget === 'confirm' ? <MicOff size={18} /> : <Mic size={18} />}
+                </button>
+                <span className={`checkout-mic-hint${checkoutListening && checkoutMicTarget === 'confirm' ? ' active' : ''}`} style={{ alignSelf: 'center', textAlign: 'center' }}>
+                  {checkoutListening && checkoutMicTarget === 'confirm' ? 'Listening… say "yes" to confirm or "no" to edit' : 'Or tap mic and say "yes" / "no"'}
+                </span>
               </div>
             </div>
           )}
