@@ -125,8 +125,8 @@ async def health(): return {"status": "ok", "service": "voxnexa-api"}
 
 @app.post("/api/auth/register")
 async def register(payload: RegisterRequest):
-    users = collection("users")
-    if await users.find_one({"email": payload.email.lower()}): raise HTTPException(409, "An account with this email already exists")
+    customers = collection("customers")
+    if await customers.find_one({"email": payload.email.lower()}): raise HTTPException(409, "An account with this email already exists")
     
     # Passwordless authentication - auto-generate password internally
     password = secrets.token_urlsafe(24) if not payload.password else payload.password
@@ -135,14 +135,14 @@ async def register(payload: RegisterRequest):
         password_hash = hash_password(password)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
-    user_id = str(uuid4()); user = {"id": user_id, "name": payload.name, "email": payload.email.lower(), "password_hash": password_hash, "role": "customer", "created_at": datetime.now(timezone.utc)}
-    await users.insert_one(user)
+    user_id = str(uuid4()); user = {"id": user_id, "name": payload.name, "email": payload.email.lower(), "password_hash": password_hash, "created_at": datetime.now(timezone.utc)}
+    await customers.insert_one(user)
     token = jwt.encode({"sub": user_id, "role": "customer", "exp": datetime.now(timezone.utc) + timedelta(days=7)}, SECRET, algorithm="HS256")
     return {"token": token, "user": {"id": user_id, "name": payload.name, "email": user["email"], "role": "customer"}}
 
 @app.post("/api/auth/login")
 async def login(payload: LoginRequest):
-    user = await collection("users").find_one({"email": payload.email.lower()})
+    user = await collection("customers").find_one({"email": payload.email.lower()})
     if not user: raise HTTPException(401, "Email not found")
     
     # Passwordless login - if no password provided, allow login with email only
@@ -150,14 +150,14 @@ async def login(payload: LoginRequest):
         if not verify_password(payload.password, user["password_hash"]): 
             raise HTTPException(401, "Email or password is incorrect")
     
-    token = jwt.encode({"sub": user["id"], "role": user["role"], "exp": datetime.now(timezone.utc) + timedelta(days=7)}, SECRET, algorithm="HS256")
-    return {"token": token, "user": {"id": user["id"], "name": user["name"], "email": user["email"], "role": user["role"]}}
+    token = jwt.encode({"sub": user["id"], "role": "customer", "exp": datetime.now(timezone.utc) + timedelta(days=7)}, SECRET, algorithm="HS256")
+    return {"token": token, "user": {"id": user["id"], "name": user["name"], "email": user["email"], "role": "customer"}}
 
 @app.post("/api/auth/forgot-password")
 async def forgot_password(payload: PasswordResetRequest):
     """Create a short-lived reset code for the local storefront flow."""
     email = payload.email.strip().lower()
-    user = await collection("users").find_one({"email": email, "role": "customer"})
+    user = await collection("customers").find_one({"email": email})
     if not user:
         raise HTTPException(404, "No customer account was found for that email.")
     code = f"{secrets.randbelow(1_000_000):06d}"
@@ -180,7 +180,7 @@ async def reset_password(payload: PasswordResetConfirm):
         password_hash = hash_password(payload.password)
     except ValueError as error:
         raise HTTPException(422, str(error)) from error
-    await collection("users").update_one({"email": email, "role": "customer"}, {"$set": {"password_hash": password_hash}})
+    await collection("customers").update_one({"email": email}, {"$set": {"password_hash": password_hash}})
     await collection("password_resets").update_one({"_id": reset["_id"]}, {"$set": {"used": True}})
     return {"message": "Password updated. You can sign in now."}
 
@@ -195,16 +195,16 @@ async def require_admin(authorization: str | None = Header(default=None)):
 
 @app.get("/api/admin/status")
 async def admin_status():
-    admin_count = await collection("users").count_documents({"role": "admin"})
+    admin_count = await collection("admins").count_documents({})
     return {"setup_available": admin_count == 0, "admin_exists": admin_count > 0}
 
 @app.post("/api/admin/setup")
 async def admin_setup(payload: AdminSetupRequest):
-    users = collection("users")
-    admin_count = await users.count_documents({"role": "admin"})
+    admins = collection("admins")
+    admin_count = await admins.count_documents({})
     if admin_count > 0:
         raise HTTPException(400, "Admin account is already configured. Please sign in.")
-    if await users.find_one({"email": payload.email.lower()}):
+    if await admins.find_one({"email": payload.email.lower()}):
         raise HTTPException(409, "An account with this email already exists.")
     user_id = str(uuid4())
     password_hash = hash_password(payload.password)
@@ -213,24 +213,44 @@ async def admin_setup(payload: AdminSetupRequest):
         "name": payload.name,
         "email": payload.email.lower(),
         "password_hash": password_hash,
-        "role": "admin",
         "language": "en",
         "created_at": datetime.now(timezone.utc)
     }
-    await users.insert_one(admin_user)
+    await admins.insert_one(admin_user)
     token = jwt.encode({"sub": user_id, "role": "admin", "exp": datetime.now(timezone.utc) + timedelta(days=7)}, SECRET, algorithm="HS256")
     return {"token": token, "user": {"id": user_id, "name": payload.name, "email": admin_user["email"], "role": "admin"}, "email": admin_user["email"]}
 
 @app.post("/api/admin/login")
 async def admin_login(payload: LoginRequest):
-    user = await collection("users").find_one({"email": payload.email.lower()})
+    user = await collection("admins").find_one({"email": payload.email.lower()})
     password = payload.password
     if not user or not password or not verify_password(password, user.get("password_hash", "")):
         raise HTTPException(401, "Admin email or password is incorrect")
-    if user.get("role") != "admin":
-        raise HTTPException(403, "This account does not have admin privileges")
     token = jwt.encode({"sub": user["id"], "role": "admin", "exp": datetime.now(timezone.utc) + timedelta(days=7)}, SECRET, algorithm="HS256")
     return {"token": token, "user": {"id": user["id"], "name": user["name"], "email": user["email"], "role": "admin"}}
+
+@app.get("/api/admin/setup-status")
+async def admin_setup_status():
+    admin_count = await collection("admins").count_documents({})
+    return {"setup_required": admin_count == 0}
+
+@app.post("/api/admin/change-password")
+async def admin_change_password(payload: dict, claims: dict = Depends(require_admin)):
+    current_password = payload.get("current_password", "")
+    new_password = payload.get("new_password", "")
+    if not current_password:
+        raise HTTPException(400, "current_password is required")
+    if not new_password or len(new_password) < 8:
+        raise HTTPException(400, "new_password must be at least 8 characters")
+    admin_id = claims.get("sub")
+    admin = await collection("admins").find_one({"id": admin_id})
+    if not admin:
+        raise HTTPException(404, "Admin not found")
+    if not verify_password(current_password, admin.get("password_hash", "")):
+        raise HTTPException(400, "Current password is incorrect")
+    new_hash = hash_password(new_password)
+    await collection("admins").update_one({"id": admin_id}, {"$set": {"password_hash": new_hash}})
+    return {"message": "Password changed successfully"}
 
 @app.post("/api/admin/uploads")
 async def admin_upload_image(file: UploadFile = File(...), _: dict = Depends(require_admin)):
@@ -672,7 +692,7 @@ async def assistant_stream(payload: AssistantRequest, user_id: str | None = Quer
             }
             
             if user_id:
-                user = await collection("users").find_one({"id": user_id}, {"_id": 0, "name": 1, "email": 1})
+                user = await collection("customers").find_one({"id": user_id}, {"_id": 0, "name": 1, "email": 1})
                 if user:
                     user_context['user_name'] = user.get('name', 'User')
                     user_context['user_email'] = user.get('email', '')
@@ -988,7 +1008,7 @@ async def create_order(payload: ConfirmOrderRequest, user_id: str = Query(...)):
         else:
             order_items.append(it)
 
-    user = await collection("users").find_one({"id": user_id}, {"_id": 0, "name": 1, "email": 1})
+    user = await collection("customers").find_one({"id": user_id}, {"_id": 0, "name": 1, "email": 1})
     user_name = user.get("name", "Customer") if user else "Customer"
     user_email = user.get("email", "") if user else ""
 
@@ -1080,7 +1100,7 @@ async def admin_list_customers(
     limit: int = Query(50, ge=1, le=1000),
     _: dict = Depends(require_admin)
 ):
-    query: dict[str, object] = {"role": "customer"}
+    query: dict[str, object] = {}
     if q and q.strip():
         search_rgx = {"$regex": re.escape(q.strip()), "$options": "i"}
         query["$or"] = [
@@ -1089,8 +1109,8 @@ async def admin_list_customers(
             {"id": search_rgx}
         ]
     
-    total = await collection("users").count_documents(query)
-    raw_users = await collection("users").find(query, {"_id": 0, "password_hash": 0}).sort("created_at", -1).skip((page - 1) * limit).limit(limit).to_list(limit)
+    total = await collection("customers").count_documents(query)
+    raw_users = await collection("customers").find(query, {"_id": 0, "password_hash": 0}).sort("created_at", -1).skip((page - 1) * limit).limit(limit).to_list(limit)
     
     for user in raw_users:
         user_orders = await collection("orders").find({"user_id": user["id"]}, {"_id": 0, "total_amount": 1, "items": 1, "created_at": 1}).sort("created_at", -1).to_list(100)
@@ -1105,15 +1125,15 @@ async def admin_list_customers(
 
 @app.delete("/api/admin/customers/{customer_id}")
 async def admin_delete_customer(customer_id: str, _: dict = Depends(require_admin)):
-    users = collection("users")
-    customer = await users.find_one(
-        {"id": customer_id, "role": "customer"},
+    customers = collection("customers")
+    customer = await customers.find_one(
+        {"id": customer_id},
         {"_id": 0, "email": 1}
     )
     if not customer:
         raise HTTPException(404, "Customer not found")
 
-    deleted = await users.delete_one({"id": customer_id, "role": "customer"})
+    deleted = await customers.delete_one({"id": customer_id})
     if not deleted.deleted_count:
         raise HTTPException(404, "Customer not found")
 
@@ -1125,7 +1145,7 @@ async def admin_delete_customer(customer_id: str, _: dict = Depends(require_admi
 async def admin_overview(_: dict = Depends(require_admin)):
     total_products = await collection("products").count_documents({})
     total_orders = await collection("orders").count_documents({})
-    total_customers = await collection("users").count_documents({"role": "customer"})
+    total_customers = await collection("customers").count_documents({})
     
     all_orders = await collection("orders").find({}, {"_id": 0, "total_amount": 1, "items": 1, "status": 1}).to_list(5000)
     total_revenue = 0

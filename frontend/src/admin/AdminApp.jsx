@@ -77,9 +77,14 @@ function AdminApp({ onSwitchToStore }) {
   const [error, setError] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [loggingIn, setLoggingIn] = useState(false)
-  const [setupAvailable, setSetupAvailable] = useState(false)
   const [setupMode, setSetupMode] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [changePasswordOpen, setChangePasswordOpen] = useState(false)
+  const [showCPCurrent, setShowCPCurrent] = useState(false)
+  const [showCPNew, setShowCPNew] = useState(false)
+  const [showCPConfirm, setShowCPConfirm] = useState(false)
+  const [cpError, setCpError] = useState('')
+  const [cpSubmitting, setCpSubmitting] = useState(false)
 
   const showToastMsg = (msg) => {
     setToast(msg)
@@ -88,9 +93,9 @@ function AdminApp({ onSwitchToStore }) {
 
   useEffect(() => {
     if (token) return
-    fetch(`${API}/api/admin/status`)
+    fetch(`${API}/api/admin/setup-status`)
       .then((r) => r.json())
-      .then((d) => setSetupAvailable(Boolean(d.setup_available)))
+      .then((d) => setSetupMode(Boolean(d.setup_required)))
       .catch(() => setError('Backend connecting...'))
   }, [token])
 
@@ -120,6 +125,33 @@ function AdminApp({ onSwitchToStore }) {
   useEffect(() => {
     if (token) loadAllData()
   }, [token])
+
+  // Prevent browser back button from leaving the admin panel
+  useEffect(() => {
+    const handlePopState = (e) => {
+      // If a modal is open, close it instead of navigating away
+      if (selectedOrder) {
+        setSelectedOrder(null)
+        window.history.pushState(null, '', window.location.href)
+        return
+      }
+      if (selectedCustomer) {
+        setSelectedCustomer(null)
+        window.history.pushState(null, '', window.location.href)
+        return
+      }
+      if (productModalOpen) {
+        setProductModalOpen(false)
+        window.history.pushState(null, '', window.location.href)
+        return
+      }
+      // Otherwise stay on admin panel
+      window.history.pushState(null, '', window.location.href)
+    }
+    window.history.pushState(null, '', window.location.href)
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [selectedOrder, selectedCustomer, productModalOpen])
 
   async function handleLogin(e) {
     e.preventDefault()
@@ -509,13 +541,6 @@ function AdminApp({ onSwitchToStore }) {
           </form>
 
           <div style={{ marginTop: '20px', textAlign: 'center', borderTop: '1px solid var(--admin-border)', paddingTop: '16px' }}>
-            {!setupMode && setupAvailable && (
-              <button onClick={() => { setSetupMode(true); setError('') }}
-                style={{ background: 'none', border: 'none', color: 'var(--admin-accent)',
-                  cursor: 'pointer', fontSize: '13px', fontWeight: 600 }}>
-                First time? Set up Admin
-              </button>
-            )}
             {setupMode && (
               <button onClick={() => { setSetupMode(false); setError('') }}
                 style={{ background: 'none', border: 'none', color: 'var(--admin-text-secondary)',
@@ -597,6 +622,12 @@ function AdminApp({ onSwitchToStore }) {
               <span className="admin-user-role">Admin</span>
             </div>
           </div>
+
+          <button className="admin-footer-btn"
+            onClick={() => { setChangePasswordOpen(true); setCpError('') }}>
+            <Eye size={14} />
+            <span>Change Password</span>
+          </button>
 
           <button className="admin-footer-btn store-link"
             onClick={onSwitchToStore || (() => { window.location.href = '/' })}>
@@ -1689,6 +1720,87 @@ function AdminApp({ onSwitchToStore }) {
       )}
 
       {/* Toast Notification */}
+      {changePasswordOpen && (
+        <div style={{
+          position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.6)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 1000
+        }} onClick={(e) => { if (e.target === e.currentTarget) setChangePasswordOpen(false) }}>
+          <div style={{
+            background: 'var(--admin-card)', borderRadius: '14px', padding: '28px',
+            width: '100%', maxWidth: '400px', border: '1px solid var(--admin-border)'
+          }}>
+            <h3 style={{ margin: '0 0 18px 0', fontSize: '17px', fontWeight: 700 }}>Change Password</h3>
+            <form onSubmit={async (e) => {
+              e.preventDefault()
+              setCpError('')
+              const vals = Object.fromEntries(new FormData(e.currentTarget))
+              if (vals.new_password.length < 8) {
+                setCpError('New password must be at least 8 characters.')
+                return
+              }
+              if (vals.new_password !== vals.confirm_password) {
+                setCpError('New passwords do not match.')
+                return
+              }
+              setCpSubmitting(true)
+              try {
+                const res = await fetch(`${API}/api/admin/change-password`, {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                  body: JSON.stringify({ current_password: vals.current_password, new_password: vals.new_password })
+                })
+                const data = await res.json()
+                if (!res.ok) throw new Error(data.detail || 'Failed to change password.')
+                setChangePasswordOpen(false)
+                showToastMsg('Password changed successfully')
+              } catch (err) {
+                setCpError(err.message)
+              } finally {
+                setCpSubmitting(false)
+              }
+            }} style={{ display: 'grid', gap: '14px' }}>
+              <div className="admin-form-group">
+                <label>Current Password</label>
+                <PasswordField name="current_password" show={showCPCurrent}
+                  onToggle={() => setShowCPCurrent(!showCPCurrent)}
+                  placeholder="Current password" autoComplete="current-password" />
+              </div>
+              <div className="admin-form-group">
+                <label>New Password</label>
+                <PasswordField name="new_password" show={showCPNew}
+                  onToggle={() => setShowCPNew(!showCPNew)}
+                  placeholder="Min 8 characters" minLength={8} autoComplete="new-password" />
+              </div>
+              <div className="admin-form-group">
+                <label>Confirm New Password</label>
+                <PasswordField name="confirm_password" show={showCPConfirm}
+                  onToggle={() => setShowCPConfirm(!showCPConfirm)}
+                  placeholder="Repeat new password" autoComplete="new-password" />
+              </div>
+              {cpError && (
+                <div style={{
+                  padding: '10px 14px', background: 'var(--admin-danger-bg)',
+                  border: '1px solid var(--admin-danger)', borderRadius: '8px',
+                  color: 'var(--admin-danger)', fontSize: '13px'
+                }}>
+                  {cpError}
+                </div>
+              )}
+              <div style={{ display: 'flex', gap: '10px', marginTop: '4px' }}>
+                <button type="button" className="admin-btn admin-btn-secondary" style={{ flex: 1 }}
+                  onClick={() => setChangePasswordOpen(false)}>
+                  Cancel
+                </button>
+                <button type="submit" className="admin-btn admin-btn-primary" style={{ flex: 1 }}
+                  disabled={cpSubmitting}>
+                  {cpSubmitting ? 'Saving...' : 'Change Password'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {toast && (
         <div className="admin-toast">
           <CheckCircle2 size={16} style={{ color: 'var(--admin-success)' }} />
