@@ -2263,7 +2263,6 @@ export default function App() {
       const token = window.sessionStorage.getItem('voxnexa-token')
       const fetchingMsg = 'Opening your orders. Please wait a moment.'
       pushAI(fetchingMsg)
-      speakWithBrowser(fetchingMsg)
       fetch(`${API}/api/orders`, {
         headers: { Authorization: `Bearer ${token}` }
       })
@@ -3324,7 +3323,7 @@ export default function App() {
                 </button>
               </div>
               <div className="products-grid">
-                {filteredProducts.slice(0, 8).map(product => (
+                {filteredProducts.slice(0, 10).map(product => (
                   <div key={product.id} className="product-card" onClick={() => { setSelected(product); setActiveProduct(product); }}>
                     <div className="product-image-container">
                       <img src={product.image} alt={product.name} className="product-image"/>
@@ -3578,7 +3577,7 @@ export default function App() {
 
   function HomePage() {
     const catalogProducts = searchResults !== null ? searchResults : filteredProducts
-    const visibleProducts = catalogProducts.slice(0, 8)
+    const visibleProducts = catalogProducts.slice(0, 10)
 
     return (
       <>
