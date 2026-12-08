@@ -321,6 +321,7 @@ export default function App() {
   const flowArmedRef = useRef(false)
   const productsJustShownRef = useRef(false)
   const lastSpokenOptionsRef = useRef([])  // ✅ PERSIST options in ref - won't be cleared by re-renders
+  const lastSpokenOrdersRef = useRef([])   // orders shown as options via voice
 
   /* voice-collected fields passed to page forms */
   const [voiceFields, setVoiceFields]   = useState({})   /* { name, email, address } */
@@ -342,6 +343,7 @@ export default function App() {
   /* refs for use in closures */
   const micTracksRef          = useRef([])   // mic audio tracks — muted while Echo speaks
   const hasAutoStarted        = useRef(false)
+  const startListeningRef     = useRef(null)
   const messagesEndRef        = useRef(null)
   const userRef               = useRef(null)
   const cartRef               = useRef([])
@@ -431,6 +433,7 @@ export default function App() {
     if (user && page === 'home') {
       console.log('🔇 Suppressing generic home greeting for signed-in user')
       hasAutoStarted.current = true
+      setTimeout(() => startListeningRef.current?.(), 0)
       return
     }
 
@@ -438,6 +441,7 @@ export default function App() {
     if (['login', 'register', 'cart', 'checkout'].includes(page)) {
       console.log('🔇 Skipping greeting on', page, 'page - flow will handle voice prompt')
       hasAutoStarted.current = true
+      setTimeout(() => startListeningRef.current?.(), 0)
       return
     }
     
@@ -449,7 +453,7 @@ export default function App() {
     // Speak greeting, then auto-start mic for continuous listening
     speakWithBrowser(greet, () => {
       console.log('✅ Greeting complete. Auto-starting mic for continuous listening...')
-      setTimeout(() => startListening(), 500)
+      setTimeout(() => startListeningRef.current?.(), 500)
     })
   // eslint-disable-next-line react-hooks/exhaustive-deps
   },[page, user])
@@ -535,7 +539,9 @@ export default function App() {
   /* Gemini answers are spoken locally by the browser. */
   function echoSay(text) {
     pushAI(text)
-    speakWithBrowser(text)
+    speakWithBrowser(text, () => {
+      if (!flowBlockedRef.current && !voiceFlowRef.current) startListening()
+    })
   }
 
   const speechQueueRef = useRef([])
@@ -547,6 +553,7 @@ export default function App() {
     return new Promise((resolve) => {
       if(!text || !text.trim()) {
         onEnd?.()
+        if (!flowBlockedRef.current) startListening()
         resolve()
         return
       }
@@ -570,6 +577,7 @@ export default function App() {
 
       if(!('speechSynthesis' in window)) { 
         onEnd?.()
+        if (!flowBlockedRef.current) startListening()
         resolve()
         return 
       }
@@ -611,8 +619,10 @@ export default function App() {
           speakWithBrowser(next.text, next.onEnd).then(() => next.resolve?.())
           return
         }
-        // DO NOT auto-restart mic - causes loops
-        console.log('⏸️ VoxNexa done - mic will restart manually via callback')
+        if (!flowBlockedRef.current) {
+          console.log('🎤 VoxNexa done - restarting the mic')
+          startListening()
+        }
       }
 
       utt.onend = finishCurrentSpeech
@@ -909,7 +919,7 @@ export default function App() {
     setVoiceFields({}); setVoiceAddress('')
     nav('home')
     // Speak after navigation so the page has changed
-    setTimeout(() => speakWithBrowser('You have been signed out. You are now on the home page.'), 300)
+    setTimeout(() => speakWithBrowser('You have been signed out. You are now on the home page.', () => startListening()), 300)
     pushAI('You have been signed out.')
   }
 
@@ -2201,9 +2211,10 @@ export default function App() {
       return
     }
 
-    // ── MY ORDERS ──
-    const numberedOrderMatch = norm.match(/\b(?:my\s+)?(?:order|package)\s*(?:number\s*)?(one|two|three|four|five|first|second|third|fourth|fifth|[1-5])\b/i)
-    if (numberedOrderMatch) {
+    // Order option selection — matches "option 1", "tell me about order 2", "first order", etc.
+    const orderOptionMatch = norm.match(/\b(?:option|order|package|tell\s+me\s+about\s+(?:order|option)?)\s*(one|two|three|four|five|first|second|third|fourth|fifth|[1-5])\b/i)
+      || norm.match(/^(first|second|third|fourth|fifth|one|two|three|four|five|[1-5])\s*(?:order|option|one|two)?$/i)
+    if (orderOptionMatch && lastSpokenOrdersRef.current.length > 0) {
       if (!userRef.current) {
         promptGuestSignIn('Please sign in to ask about a specific order.')
         return
@@ -2213,44 +2224,102 @@ export default function App() {
         first: 1, second: 2, third: 3, fourth: 4, fifth: 5,
         '1': 1, '2': 2, '3': 3, '4': 4, '5': 5
       }
-      const orderNumber = names[numberedOrderMatch[1].toLowerCase()]
-      const orders = ordersRef.current || []
+      const numStr = (orderOptionMatch[1] || '').toLowerCase()
+      const orderNumber = names[numStr]
+      const orders = lastSpokenOrdersRef.current
       if (orderNumber && orders[orderNumber - 1]) {
         const order = orders[orderNumber - 1]
-        const items = (order.items || []).map(item =>
-          `${item.name || item.product_name || 'Product'}, quantity ${item.quantity || 1}`
-        ).join(', ')
-        const msg = `Order ${orderNumber} is ${order.order_number}. Status: ${order.status || 'Order placed'}. ` +
-          `Items: ${items || 'not available'}. ` +
-          `Total: ₹${Number(order.total_amount || order.total || 0).toLocaleString('en-IN')}. ` +
-          `Payment: ${order.payment_method || 'not specified'}. ` +
-          `Tracking: ${order.tracking_number || order.tracking_id || 'not available yet'}`
+        const itemLines = (order.items || []).map((item, idx) => {
+          const name = item.name || item.product_name || 'Product'
+          const qty = item.quantity ? ` quantity ${item.quantity}` : ''
+          const price = item.price ? `, rupees ${Number(item.price).toLocaleString('en-IN')}` : ''
+          return `Item ${idx + 1}: ${name}${qty}${price}`
+        }).join('. ')
+        const total = `rupees ${Number(order.total_amount || order.total || 0).toLocaleString('en-IN')}`
+        const status = order.status || 'Order placed'
+        const dateOrdered = order.created_at
+          ? new Date(order.created_at).toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' })
+          : 'recently'
+        const msg = `Order ${orderNumber}: Order number ${order.order_number}. ` +
+          (itemLines ? `${itemLines}. ` : '') +
+          `Total: ${total}. Status: ${status}. Date ordered: ${dateOrdered}.`
         pushAI(msg)
         speakWithBrowser(msg, () => startListening())
       } else {
-        const msg = `Sorry, I could not find order ${orderNumber || numberedOrderMatch[1]}.`
+        const msg = `Sorry, I could not find order ${orderNumber || orderOptionMatch[1]}.`
         pushAI(msg)
         speakWithBrowser(msg, () => startListening())
       }
       return
     }
 
-    if(/\b(my orders|open\s+(?:my\s+)?orders|show\s+(?:my\s+)?orders|order status|track\s+(?:my\s+)?(?:order|orders|package|packages)|track order|track my order|where\s+(?:is|are)\s+(?:my|the)\s+(?:order|orders|package))\b/i.test(norm)) {
+    if(/\b(my orders|order history|open\s+(?:my\s+)?orders|show\s+(?:my\s+)?orders|order status|track\s+(?:my\s+)?(?:order|orders|package|packages)|track order|track my order|where\s+(?:is|are)\s+(?:my|the)\s+(?:order|orders|package))\b/i.test(norm)) {
       if (!userRef.current) {
         promptGuestSignIn('Please sign in to view and track your orders.')
         return
       }
-      let msg = 'Opening your order history.'
-      if (ordersRef.current.length > 0) {
-        const newest = ordersRef.current[0]
-        msg += ` Your newest order is ${newest.order_number}. Status: ${newest.status || 'Order placed'}`
-      } else {
-        msg += ' You do not have any orders yet.'
-      }
-      pushAI(msg)
-      speakWithBrowser(msg, () => startListening())
+      // Navigate first, then fetch orders and speak them as options
       nav('orders')
-      return 
+      const token = window.sessionStorage.getItem('voxnexa-token')
+      const fetchingMsg = 'Opening your orders. Please wait a moment.'
+      pushAI(fetchingMsg)
+      speakWithBrowser(fetchingMsg)
+      fetch(`${API}/api/orders`, {
+        headers: { Authorization: `Bearer ${token}` }
+      })
+        .then(r => r.ok ? r.json() : Promise.reject(new Error(`Orders fetch failed: ${r.status}`)))
+        .then(data => {
+          const fetchedOrders = data.items || data || []
+          setOrders(fetchedOrders)
+          ordersRef.current = fetchedOrders
+          lastSpokenOrdersRef.current = fetchedOrders
+          let msg
+          if (fetchedOrders.length === 0) {
+            msg = 'You have no orders yet.'
+            pushAI(msg)
+            speakWithBrowser(msg, () => startListening())
+          } else {
+            const count = fetchedOrders.length
+            msg = `You have ${count} ${count === 1 ? 'order' : 'orders'}. `
+            fetchedOrders.forEach((order, i) => {
+              const itemNames = (order.items || []).map(it => it.name || it.product_name || 'Product').filter(Boolean)
+              const firstName = itemNames[0] || 'item'
+              const displayName = itemNames.length > 1 ? `${firstName} and ${itemNames.length - 1} more` : firstName
+              const amount = `rupees ${Number(order.total_amount || order.total || 0).toLocaleString('en-IN')}`
+              const status = order.status || 'Order placed'
+              msg += `Option ${i + 1}: ${displayName}, ${amount}, status ${status}. `
+            })
+            msg += 'Say option 1, option 2, and so on to hear full details of any order.'
+            pushAI(msg)
+            speakWithBrowser(msg, () => startListening())
+          }
+        })
+        .catch(err => {
+          console.error('Failed to fetch orders for voice:', err)
+          // Fall back to already-loaded orders
+          const fallback = ordersRef.current || []
+          lastSpokenOrdersRef.current = fallback
+          if (fallback.length === 0) {
+            const errMsg = 'Could not load your orders right now. Please try again.'
+            pushAI(errMsg)
+            speakWithBrowser(errMsg, () => startListening())
+          } else {
+            const count = fallback.length
+            let msg = `You have ${count} ${count === 1 ? 'order' : 'orders'}. `
+            fallback.forEach((order, i) => {
+              const itemNames = (order.items || []).map(it => it.name || it.product_name || 'Product').filter(Boolean)
+              const firstName = itemNames[0] || 'item'
+              const displayName = itemNames.length > 1 ? `${firstName} and ${itemNames.length - 1} more` : firstName
+              const amount = `rupees ${Number(order.total_amount || order.total || 0).toLocaleString('en-IN')}`
+              const status = order.status || 'Order placed'
+              msg += `Option ${i + 1}: ${displayName}, ${amount}, status ${status}. `
+            })
+            msg += 'Say option 1, option 2, and so on to hear full details of any order.'
+            pushAI(msg)
+            speakWithBrowser(msg, () => startListening())
+          }
+        })
+      return
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -2799,6 +2868,10 @@ export default function App() {
       pushAI('Failed to start voice recognition. Please try again.')
     }
   }
+
+  useEffect(() => {
+    startListeningRef.current = startListening
+  }, [startListening])
 
   function stopVoice() {
     if (recognitionRef.current) {

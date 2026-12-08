@@ -1,26 +1,9 @@
-import { ArrowLeft, Package, ShoppingBag, Volume2, ChevronDown } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { ArrowLeft, Package, ShoppingBag, ChevronDown } from 'lucide-react'
+import { useState } from 'react'
 import './OrdersPage.css'
 
 export default function OrdersPage({ orders = [], loading, onNavigate }) {
-  const announcedRef = useRef(false)
   const [expandedOrders, setExpandedOrders] = useState({})
-
-  // Issue 5: Voice announcement on page load
-  useEffect(() => {
-    if (!announcedRef.current && orders.length > 0 && typeof window !== 'undefined') {
-      announcedRef.current = true
-      
-      // Announce orders using text-to-speech
-      const ordersText = orders.length === 1
-        ? `You have 1 order. ${orders[0].order_number} placed on ${formatDate(orders[0].created_at)}. Status: ${orders[0].status || 'Order placed'}.`
-        : `You have ${orders.length} orders. ` + orders.map((o, i) => 
-            `Order ${i + 1}: ${o.order_number} placed on ${formatDate(o.created_at)}. Status: ${o.status || 'Order placed'}.`
-          ).join(' ')
-      
-      speakText(ordersText)
-    }
-  }, [orders])
 
   function formatDate(dateString) {
     if (!dateString) return 'recently'
@@ -29,32 +12,6 @@ export default function OrdersPage({ orders = [], loading, onNavigate }) {
     } catch {
       return 'recently'
     }
-  }
-
-  function speakText(text) {
-    if ('speechSynthesis' in window) {
-      const utterance = new SpeechSynthesisUtterance(text)
-      utterance.rate = 0.95
-      utterance.pitch = 1
-      utterance.volume = 1
-      window.speechSynthesis.cancel()
-      window.speechSynthesis.speak(utterance)
-    }
-  }
-
-  function handleSpeak() {
-    if (orders.length === 0) {
-      speakText("You have no orders yet.")
-      return
-    }
-
-    const ordersText = orders.length === 1
-      ? `You have 1 order. ${orders[0].order_number} placed on ${formatDate(orders[0].created_at)}. Status: ${orders[0].status || 'Order placed'}.`
-      : `You have ${orders.length} orders. ` + orders.map((o, i) => 
-          `Order ${i + 1}: ${o.order_number} placed on ${formatDate(o.created_at)}. Status: ${o.status || 'Order placed'}.`
-        ).join(' ')
-    
-    speakText(ordersText)
   }
 
   function toggleOrderExpand(orderKey) {
@@ -118,15 +75,6 @@ export default function OrdersPage({ orders = [], loading, onNavigate }) {
           <h1 className="orders-title">Order history</h1>
           <p className="orders-subtitle">Review your purchases and track what happens next.</p>
         </div>
-        <button 
-          className="orders-speak-btn" 
-          onClick={handleSpeak}
-          aria-label="Listen to your orders"
-          title="Listen to your orders"
-        >
-          <Volume2 size={20} />
-          <span>Listen</span>
-        </button>
       </div>
 
       {/* Content Section */}
