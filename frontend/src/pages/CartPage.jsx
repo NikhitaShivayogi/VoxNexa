@@ -1,311 +1,53 @@
-import { useRef, useState, useEffect, useCallback } from 'react'
-import { ArrowLeft, ArrowRight, CheckCircle, MapPin, Mic, MicOff, Minus, Package, Plus, ShoppingBag, Trash2 } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { ArrowLeft, ArrowRight, CheckCircle, MapPin, Mic, Minus, Package, Plus, ShoppingBag, Trash2 } from 'lucide-react'
 import '../CartPage.css'
 
 /**
- * CartPage — Cart + Full-Screen 5-Step Checkout
- * Props: cart, user, onUpdateQty, onRemove, onPlaceOrder, onNavigate, voiceStatus, echoMessage, voiceAddress, triggerCheckout
+ * CartPage — Cart + Full-Screen 5-Step Checkout (display only)
+ *
+ * ALL voice handling lives in App.jsx: FLOWS.checkout, speakWithBrowser()
+ * and the MAIN mic. This component only renders the current step and offers
+ * click/type fallbacks that call back into the App.jsx flow.
+ *
+ * Props (flow state — owned by App.jsx):
+ *   checkoutOpen, checkoutStep, streetAddress, buildingDetails, fullAddress,
+ *   paymentMethod, ordered, placing, checkoutError
+ * Props (callbacks — run the same flow steps in App.jsx):
+ *   onOpenCheckout, onGPSChoice, onManualChoice, onManualNext, onBuildingNext,
+ *   onConfirmYes, onConfirmNo, onPaymentSelect, onPlaceOrder, onStepBack,
+ *   onCheckoutCancel, onCheckoutClose
  */
-export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrder, onNavigate, voiceStatus, echoMessage, voiceAddress, triggerCheckout, onCheckoutClose }) {
-  // Checkout open/close
-  const [checkoutOpen, setCheckoutOpen] = useState(false)
+export default function CartPage({
+  cart, user, onUpdateQty, onRemove, onNavigate,
+  voiceStatus, echoMessage, listening,
+  // unified checkout state (App.jsx)
+  checkoutOpen, checkoutStep, streetAddress, buildingDetails, fullAddress,
+  paymentMethod, ordered, placing, checkoutError,
+  // callbacks into the App.jsx checkout flow
+  onOpenCheckout, onGPSChoice, onManualChoice, onManualNext, onBuildingNext,
+  onConfirmYes, onConfirmNo, onPaymentSelect, onPlaceOrder, onStepBack,
+  onCheckoutCancel, onCheckoutClose,
+}) {
+  // Local input state for the click/type fallback only — the flow itself is in App.jsx
+  const [manualStreet, setManualStreet] = useState(streetAddress || '')
+  const [buildingInput, setBuildingInput] = useState(buildingDetails || '')
+  const [chosenPayment, setChosenPayment] = useState('cod')
 
-  // Checkout step: 'location_choice' | 'building_details' | 'address_confirm' | 'payment' | 'order_confirm'
-  const [checkoutStep, setCheckoutStep] = useState('location_choice')
-
-  // Address state
-  const [streetAddress, setStreetAddress] = useState(voiceAddress || '')
-  const [manualStreet, setManualStreet] = useState(voiceAddress || '')
-  const [buildingDetails, setBuildingDetails] = useState('')
-  const [fullAddress, setFullAddress] = useState('')
-
-  // Payment
-  const [paymentMethod, setPaymentMethod] = useState('cod')
-
-  // Order result
-  const [ordered, setOrdered] = useState(null)
-
-  // Error / loading
-  const [error, setError] = useState('')
-  const [loading, setLoading] = useState(false)
-
-  // Refs
-  const manualAddrRef = useRef(null)
-  const buildingRef = useRef(null)
-
-  // Checkout mic state
-  const [checkoutListening, setCheckoutListening] = useState(false)
-  const [checkoutMicTarget, setCheckoutMicTarget] = useState(null) // 'building' | 'manual' | 'confirm'
-  const checkoutRecognitionRef = useRef(null)
-
-  // Open checkout when App.jsx signals via triggerCheckout prop
-  useEffect(() => {
-    if (triggerCheckout && triggerCheckout > 0) {
-      openCheckout()
-    }
-  }, [triggerCheckout])
-
-  // Auto-fill address from voice prop
-  if (voiceAddress && voiceAddress !== manualStreet) setManualStreet(voiceAddress)
+  // Keep local inputs in sync when App.jsx updates the flow state (e.g. via voice)
+  useEffect(() => { setManualStreet(streetAddress || '') }, [streetAddress, checkoutStep])
+  useEffect(() => { setBuildingInput(buildingDetails || '') }, [buildingDetails, checkoutStep])
+  useEffect(() => { if (checkoutStep === 'payment_method') setChosenPayment(paymentMethod) }, [checkoutStep, paymentMethod])
 
   // Totals
   const total    = cart.reduce((s, i) => s + ((i.product?.price) || 0) * i.quantity, 0)
   const count    = cart.reduce((s, i) => s + i.quantity, 0)
   const subtotal = cart.reduce((s, i) => s + ((i.product?.original_price || i.product?.price) || 0) * i.quantity, 0)
   const discount = subtotal - total
-
-  // ── Voice helper ───────────────────────────────────────────────
-  function speak(text, onEnd) {
-    if (typeof window !== 'undefined' && window.speechSynthesis) {
-      window.speechSynthesis.cancel()
-      const utt = new SpeechSynthesisUtterance(text)
-      if (onEnd) {
-        utt.onend = onEnd
-        utt.onerror = onEnd
-      }
-      window.speechSynthesis.speak(utt)
-    } else if (onEnd) {
-      onEnd()
-    }
-  }
-
-  // ── Checkout mic ───────────────────────────────────────────────
-  function stopCheckoutMic() {
-    if (checkoutRecognitionRef.current) {
-      checkoutRecognitionRef.current.stop()
-      checkoutRecognitionRef.current = null
-    }
-    setCheckoutListening(false)
-    setCheckoutMicTarget(null)
-  }
-
-  function startCheckoutMic(target) {
-    // If already listening for this target, stop it (toggle off)
-    if (checkoutListening && checkoutMicTarget === target) {
-      stopCheckoutMic()
-      return
-    }
-    // Stop any existing session
-    stopCheckoutMic()
-
-    if (!('webkitSpeechRecognition' in window) && !('SpeechRecognition' in window)) {
-      setError('Voice recognition is not supported in your browser. Please use Chrome or Edge.')
-      return
-    }
-
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
-    const recognition = new SpeechRecognition()
-    recognition.lang = 'en-IN'
-    recognition.continuous = false
-    recognition.interimResults = false
-
-    recognition.onstart = () => {
-      setCheckoutListening(true)
-      setCheckoutMicTarget(target)
-    }
-
-    recognition.onresult = (event) => {
-      const transcript = event.results[0][0].transcript.trim()
-      if (!transcript) return
-
-      if (target === 'location_choice') {
-        const lower = transcript.toLowerCase()
-        if (/\b(gps|location|current|detect|automatic)\b/.test(lower)) {
-          handleGPS()
-        } else if (/\b(manual|manually|type|enter|address)\b/.test(lower)) {
-          setError('')
-          setStreetAddress('')
-          setCheckoutStep('manual_address')
-          speak(
-            'Please type or say your street address.',
-            () => { setTimeout(() => startCheckoutMic('manual'), 300) }
-          )
-        }
-      } else if (target === 'building') {
-        setBuildingDetails(prev => prev ? prev + ' ' + transcript : transcript)
-      } else if (target === 'manual') {
-        setManualStreet(prev => prev ? prev + ' ' + transcript : transcript)
-      } else if (target === 'confirm') {
-        const lower = transcript.toLowerCase()
-        if (/\b(yes|correct|right|ok|okay|confirm|yep|yeah)\b/.test(lower)) {
-          handleAddressConfirm()
-        } else if (/\b(no|nope|wrong|change|edit|back)\b/.test(lower)) {
-          setError('')
-          setCheckoutStep('building_details')
-          speak(
-            'Please edit your building details.',
-            () => { setTimeout(() => startCheckoutMic('building'), 300) }
-          )
-        }
-      }
-
-      setCheckoutListening(false)
-      setCheckoutMicTarget(null)
-      checkoutRecognitionRef.current = null
-    }
-
-    recognition.onerror = () => {
-      setCheckoutListening(false)
-      setCheckoutMicTarget(null)
-      checkoutRecognitionRef.current = null
-    }
-
-    recognition.onend = () => {
-      setCheckoutListening(false)
-      setCheckoutMicTarget(null)
-      checkoutRecognitionRef.current = null
-    }
-
-    checkoutRecognitionRef.current = recognition
-    recognition.start()
-  }
-
-  // Clean up mic on unmount or checkout close
-  useEffect(() => {
-    return () => stopCheckoutMic()
-  }, [])
-
-  // ── Open checkout ──────────────────────────────────────────────
-  function openCheckout() {
-    stopCheckoutMic()
-    setCheckoutStep('location_choice')
-    setStreetAddress('')
-    setManualStreet(voiceAddress || '')
-    setBuildingDetails('')
-    setFullAddress('')
-    setPaymentMethod('cod')
-    setOrdered(null)
-    setError('')
-    setCheckoutOpen(true)
-    speak(
-      'Would you like to use your current GPS location or enter your address manually?',
-      () => { setTimeout(() => startCheckoutMic('location_choice'), 300) }
-    )
-  }
-
-  // ── GPS flow ───────────────────────────────────────────────────
-  async function handleGPS() {
-    if (!navigator.geolocation) {
-      setError('GPS not supported on this device.')
-      return
-    }
-    setError('')
-    setLoading(true)
-    navigator.geolocation.getCurrentPosition(
-      async (position) => {
-        const { latitude, longitude } = position.coords
-        try {
-          const response = await fetch('/api/checkout/geocode', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', 'Accept-Language': 'en-IN,en;q=0.9' },
-            body: JSON.stringify({ latitude, longitude })
-          })
-          if (!response.ok) {
-            const err = await response.json()
-            throw new Error(err.detail || 'Failed to convert location')
-          }
-          const geocoded = await response.json()
-          const addr = geocoded.address || `${geocoded.city}, ${geocoded.state} ${geocoded.postal_code}`.trim()
-          setStreetAddress(addr)
-          setCheckoutStep('building_details')
-          speak(
-            `Your GPS location is ${addr}. Please tell your building name, flat number, and any nearby landmark.`,
-            () => { setTimeout(() => startCheckoutMic('building'), 300) }
-          )
-        } catch (err) {
-          setError(`Location error: ${err.message || 'Could not convert GPS coordinates'}`)
-        } finally {
-          setLoading(false)
-        }
-      },
-      () => {
-        setLoading(false)
-        setError('Could not access your location. Please enter your address manually.')
-      }
-    )
-  }
-
-  // ── Manual address → building details ─────────────────────────
-  function handleManualNext() {
-    const addr = manualStreet.trim()
-    if (!addr || addr.length < 5) {
-      setError('Please enter your street address.')
-      manualAddrRef.current?.focus()
-      return
-    }
-    setError('')
-    setStreetAddress(addr)
-    setCheckoutStep('building_details')
-    speak(
-      `Got it. Please tell your building name, flat number, and any nearby landmark.`,
-      () => { setTimeout(() => startCheckoutMic('building'), 300) }
-    )
-  }
-
-  // ── Building details → address confirm ────────────────────────
-  function handleBuildingNext() {
-    const bld = buildingDetails.trim()
-    if (!bld || bld.length < 3) {
-      setError('Please enter your building name, flat number, or landmark.')
-      buildingRef.current?.focus()
-      return
-    }
-    setError('')
-    const combined = `${streetAddress} — ${bld}`
-    setFullAddress(combined)
-    setCheckoutStep('address_confirm')
-    speak(
-      `Your delivery address is: ${combined}. Is this correct?`,
-      () => { setTimeout(() => startCheckoutMic('confirm'), 300) }
-    )
-  }
-
-  // ── Address confirmed → payment ────────────────────────────────
-  function handleAddressConfirm() {
-    setError('')
-    setCheckoutStep('payment')
-    speak('Please choose your payment method. Cash on delivery is selected by default.')
-  }
-
-  // ── Payment → order confirm ────────────────────────────────────
-  function handlePaymentNext() {
-    setCheckoutStep('order_confirm')
-    const label = paymentMethod === 'cod' ? 'Cash on Delivery' : 'UPI'
-    speak(`You have selected ${label}. Please review your order and tap Place Order.`)
-  }
-
-  // ── Place order ────────────────────────────────────────────────
-  async function handlePlaceOrder() {
-    setError('')
-    setLoading(true)
-    try {
-      const result = await onPlaceOrder(fullAddress, paymentMethod)
-      setOrdered(result)
-      speak(`Order placed successfully! Your order number is ${result.order_number}.`)
-      onCheckoutClose && onCheckoutClose()
-    } catch (err) {
-      setError(err.message || 'Failed to place order. Please try again.')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  // ── Back navigation ────────────────────────────────────────────
-  function handleBack() {
-    setError('')
-    switch (checkoutStep) {
-      case 'manual_address':   setCheckoutStep('location_choice'); speak('Would you like to use your current GPS location or enter your address manually?', () => { setTimeout(() => startCheckoutMic('location_choice'), 300) }); break
-      case 'building_details': setCheckoutStep('location_choice'); speak('Would you like to use your current GPS location or enter your address manually?', () => { setTimeout(() => startCheckoutMic('location_choice'), 300) }); break
-      case 'address_confirm':  setCheckoutStep('building_details'); speak('Please tell your building name, flat number, and any nearby landmark.', () => { setTimeout(() => startCheckoutMic('building'), 300) }); break
-      case 'payment':          setCheckoutStep('address_confirm'); speak('Is this your delivery address?', () => { setTimeout(() => startCheckoutMic('confirm'), 300) }); break
-      case 'order_confirm':    setCheckoutStep('payment'); speak('Please choose your payment method.', () => { setTimeout(() => startCheckoutMic('confirm'), 300) }); break
-      default: break
-    }
-  }
+  const loading  = !!placing
 
   // ── Step index helper ──────────────────────────────────────────
-  // manual_address is a sub-step of location_choice (index 0)
-  const STEPS = ['location_choice', 'building_details', 'address_confirm', 'payment', 'order_confirm']
+  // manual_address is a sub-step of gps_or_manual (index 0)
+  const STEPS = ['gps_or_manual', 'building_details', 'address_confirm', 'payment_method', 'place_order']
   const STEP_LABELS = ['Location', 'Building', 'Confirm', 'Payment', 'Order']
   const stepIndex = checkoutStep === 'manual_address' ? 0 : STEPS.indexOf(checkoutStep)
 
@@ -338,7 +80,7 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
   }
 
   // ══════════════════════════════════════════════════════════════
-  //  FULL-SCREEN CHECKOUT
+  //  FULL-SCREEN CHECKOUT — visual only, voice is in App.jsx
   // ══════════════════════════════════════════════════════════════
   if (checkoutOpen) {
     return (
@@ -363,27 +105,35 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
           <div className="checkout-progress-text">Step {stepIndex + 1} of {STEPS.length}</div>
         </div>
 
+        {/* ── Main mic listening indicator (voice is handled by App.jsx) ── */}
+        {listening && (
+          <div className="checkout-listening-indicator">
+            <Mic size={16} />
+            <span>Listening…</span>
+          </div>
+        )}
+
         {/* ── Step content ── */}
         <div className="checkout-step-content">
 
-          {/* Back button (not on location_choice step) */}
-          {checkoutStep !== 'location_choice' && !loading && (
-            <button className="checkout-back-btn" onClick={handleBack}>
+          {/* Back button (not on first step) */}
+          {checkoutStep !== 'gps_or_manual' && !loading && (
+            <button className="checkout-back-btn" onClick={onStepBack}>
               <ArrowLeft size={16} /> Back
             </button>
           )}
 
-          {error && <p className="form-error checkout-error" role="alert">{error}</p>}
+          {checkoutError && <p className="form-error checkout-error" role="alert">{checkoutError}</p>}
 
-          {/* ─────────────── Step 1: Location Choice ─────────────── */}
-          {checkoutStep === 'location_choice' && (
+          {/* ─────────────── Step 1: GPS or Manual ─────────────── */}
+          {checkoutStep === 'gps_or_manual' && (
             <div className="checkout-step-panel">
               <h2 className="checkout-step-heading">Choose Your Location</h2>
               <p className="checkout-step-subtext">How would you like to set your delivery address?</p>
               <div className="location-choice-row">
                 <button
                   className="location-choice-btn"
-                  onClick={handleGPS}
+                  onClick={onGPSChoice}
                   disabled={loading}
                 >
                   <span className="location-choice-icon">📍</span>
@@ -392,15 +142,7 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                 </button>
                 <button
                   className="location-choice-btn"
-                  onClick={() => {
-                    setError('')
-                    setStreetAddress('')
-                    setCheckoutStep('manual_address')
-                    speak(
-                      'Please type or say your street address.',
-                      () => { setTimeout(() => startCheckoutMic('manual'), 300) }
-                    )
-                  }}
+                  onClick={onManualChoice}
                   disabled={loading}
                 >
                   <span className="location-choice-icon">✏️</span>
@@ -409,23 +151,14 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                 </button>
               </div>
 
-              {/* Mic for Step 1 — listens for "GPS" or "manual" */}
-              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', marginTop: '16px', gap: '8px' }}>
-                <button
-                  className={`checkout-mic-btn${checkoutListening && checkoutMicTarget === 'location_choice' ? ' listening' : ''}`}
-                  onClick={() => startCheckoutMic('location_choice')}
-                  title="Say 'GPS' or 'manual'"
-                >
-                  {checkoutListening && checkoutMicTarget === 'location_choice' ? <MicOff size={20} /> : <Mic size={20} />}
-                </button>
-                <small style={{ color: '#64748b', fontSize: '12px' }}>
-                  {checkoutListening && checkoutMicTarget === 'location_choice' ? 'Listening… say "GPS" or "manual"' : 'Tap mic and say "GPS" or "manual"'}
-                </small>
-              </div>
+              <span className="checkout-mic-hint" style={{ justifyContent: 'center' }}>
+                <Mic size={11} />
+                {listening ? 'Listening… say "GPS" or "manual"' : voiceStatus === 'speaking' ? 'Echo is speaking…' : 'Say "GPS" or "manual"'}
+              </span>
 
               <button
                 className="checkout-cancel-btn"
-                onClick={() => { stopCheckoutMic(); setCheckoutOpen(false); onCheckoutClose && onCheckoutClose() }}
+                onClick={onCheckoutCancel}
               >
                 ← Back to Cart
               </button>
@@ -444,30 +177,18 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                 <div className="checkout-input-row">
                   <textarea
                     id="manual-street"
-                    ref={manualAddrRef}
                     value={manualStreet}
                     onChange={e => setManualStreet(e.target.value)}
                     placeholder="e.g. 123, MG Road, Bengaluru, Karnataka 560001"
                     rows={4}
-                    className={voiceAddress ? 'voice-filled' : ''}
                   />
-                  <button
-                    type="button"
-                    className={`checkout-mic-btn${checkoutListening && checkoutMicTarget === 'manual' ? ' listening' : ''}`}
-                    onClick={() => startCheckoutMic('manual')}
-                    aria-label={checkoutListening && checkoutMicTarget === 'manual' ? 'Stop listening' : 'Speak your address'}
-                    title={checkoutListening && checkoutMicTarget === 'manual' ? 'Tap to stop' : 'Tap to speak'}
-                  >
-                    {checkoutListening && checkoutMicTarget === 'manual' ? <MicOff size={18} /> : <Mic size={18} />}
-                  </button>
                 </div>
-                {voiceAddress && <span className="voice-badge"><Mic size={11} /> Filled by voice</span>}
-                <span className={`checkout-mic-hint${checkoutListening && checkoutMicTarget === 'manual' ? ' active' : ''}`}>
+                <span className="checkout-mic-hint">
                   <Mic size={11} />
-                  {checkoutListening && checkoutMicTarget === 'manual' ? 'Listening… speak your address' : 'Tap mic to speak your address'}
+                  {listening ? 'Listening… or type it above and press Continue' : 'Speak your address, or type it above'}
                 </span>
               </div>
-              <button className="btn-primary full checkout-next-btn" onClick={handleManualNext}>
+              <button className="btn-primary full checkout-next-btn" onClick={() => onManualNext(manualStreet)}>
                 Continue <ArrowRight size={16} />
               </button>
             </div>
@@ -493,28 +214,18 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                 <div className="checkout-input-row">
                   <textarea
                     id="building-details"
-                    ref={buildingRef}
-                    value={buildingDetails}
-                    onChange={e => setBuildingDetails(e.target.value)}
+                    value={buildingInput}
+                    onChange={e => setBuildingInput(e.target.value)}
                     placeholder="e.g. Sunshine Apartments, Flat 302, Near Big Bazaar"
                     rows={3}
                   />
-                  <button
-                    type="button"
-                    className={`checkout-mic-btn${checkoutListening && checkoutMicTarget === 'building' ? ' listening' : ''}`}
-                    onClick={() => startCheckoutMic('building')}
-                    aria-label={checkoutListening && checkoutMicTarget === 'building' ? 'Stop listening' : 'Speak building details'}
-                    title={checkoutListening && checkoutMicTarget === 'building' ? 'Tap to stop' : 'Tap to speak'}
-                  >
-                    {checkoutListening && checkoutMicTarget === 'building' ? <MicOff size={18} /> : <Mic size={18} />}
-                  </button>
                 </div>
-                <span className={`checkout-mic-hint${checkoutListening && checkoutMicTarget === 'building' ? ' active' : ''}`}>
+                <span className="checkout-mic-hint">
                   <Mic size={11} />
-                  {checkoutListening && checkoutMicTarget === 'building' ? 'Listening… speak your building details' : 'Tap mic to speak'}
+                  {listening ? 'Listening… speak your building details' : 'Speak your building details, or type them above'}
                 </span>
               </div>
-              <button className="btn-primary full checkout-next-btn" onClick={handleBuildingNext}>
+              <button className="btn-primary full checkout-next-btn" onClick={() => onBuildingNext(buildingInput)}>
                 Continue <ArrowRight size={16} />
               </button>
             </div>
@@ -530,65 +241,45 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                 <p>{fullAddress}</p>
               </div>
               <div className="checkout-confirm-actions">
-                <button className="btn-primary checkout-next-btn" onClick={handleAddressConfirm}>
+                <button className="btn-primary checkout-next-btn" onClick={onConfirmYes}>
                   <CheckCircle size={16} /> Yes, this is correct
                 </button>
-                <button
-                  className="btn-secondary"
-                  onClick={() => {
-                    setError('')
-                    setCheckoutStep('building_details')
-                    speak(
-                      'Please edit your building details.',
-                      () => { setTimeout(() => startCheckoutMic('building'), 300) }
-                    )
-                  }}
-                >
+                <button className="btn-secondary" onClick={onConfirmNo}>
                   ✏️ Edit Address
                 </button>
-                <button
-                  type="button"
-                  className={`checkout-mic-btn${checkoutListening && checkoutMicTarget === 'confirm' ? ' listening' : ''}`}
-                  onClick={() => startCheckoutMic('confirm')}
-                  aria-label={checkoutListening && checkoutMicTarget === 'confirm' ? 'Stop listening' : 'Say yes or no'}
-                  title={checkoutListening && checkoutMicTarget === 'confirm' ? 'Tap to stop' : 'Say "yes" to confirm or "no" to edit'}
-                  style={{ alignSelf: 'center' }}
-                >
-                  {checkoutListening && checkoutMicTarget === 'confirm' ? <MicOff size={18} /> : <Mic size={18} />}
-                </button>
-                <span className={`checkout-mic-hint${checkoutListening && checkoutMicTarget === 'confirm' ? ' active' : ''}`} style={{ alignSelf: 'center', textAlign: 'center' }}>
-                  {checkoutListening && checkoutMicTarget === 'confirm' ? 'Listening… say "yes" to confirm or "no" to edit' : 'Or tap mic and say "yes" / "no"'}
+                <span className="checkout-mic-hint" style={{ alignSelf: 'center', textAlign: 'center' }}>
+                  {listening ? 'Listening… say "yes" or "no"' : 'Say "yes" or "no"'}
                 </span>
               </div>
             </div>
           )}
 
           {/* ─────────────── Step 4: Payment ──────────────────────── */}
-          {checkoutStep === 'payment' && (
+          {checkoutStep === 'payment_method' && (
             <div className="checkout-step-panel">
               <h2 className="checkout-step-heading">Payment Method</h2>
               <p className="checkout-step-subtext">Select how you would like to pay for your order.</p>
               <div className="payment-options checkout-payment-options">
-                <label className={`payment-option ${paymentMethod === 'cod' ? 'selected' : ''}`}>
+                <label className={`payment-option ${chosenPayment === 'cod' ? 'selected' : ''}`}>
                   <input
                     type="radio"
                     name="checkout-payment"
                     value="cod"
-                    checked={paymentMethod === 'cod'}
-                    onChange={e => setPaymentMethod(e.target.value)}
+                    checked={chosenPayment === 'cod'}
+                    onChange={() => setChosenPayment('cod')}
                   />
                   <span>
                     <strong>💵 Cash on Delivery</strong>
                     <small>Pay when your order arrives — no payment needed now</small>
                   </span>
                 </label>
-                <label className={`payment-option ${paymentMethod === 'upi' ? 'selected' : ''}`}>
+                <label className={`payment-option ${chosenPayment === 'upi' ? 'selected' : ''}`}>
                   <input
                     type="radio"
                     name="checkout-payment"
                     value="upi"
-                    checked={paymentMethod === 'upi'}
-                    onChange={e => setPaymentMethod(e.target.value)}
+                    checked={chosenPayment === 'upi'}
+                    onChange={() => setChosenPayment('upi')}
                   />
                   <span>
                     <strong>📲 UPI</strong>
@@ -596,14 +287,17 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                   </span>
                 </label>
               </div>
-              <button className="btn-primary full checkout-next-btn" onClick={handlePaymentNext}>
+              <button className="btn-primary full checkout-next-btn" onClick={() => onPaymentSelect(chosenPayment)}>
                 Continue <ArrowRight size={16} />
               </button>
+              <span className="checkout-mic-hint" style={{ marginTop: '8px', justifyContent: 'center' }}>
+                {listening ? 'Listening… say "cash", "UPI", or "continue"' : 'Say "cash", "UPI", or "continue"'}
+              </span>
             </div>
           )}
 
           {/* ─────────────── Step 5: Order Confirm ────────────────── */}
-          {checkoutStep === 'order_confirm' && (
+          {checkoutStep === 'place_order' && (
             <div className="checkout-step-panel">
               <h2 className="checkout-step-heading">Review &amp; Place Order</h2>
               <p className="checkout-step-subtext">Check your order details before placing.</p>
@@ -629,15 +323,18 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                 </div>
               </div>
 
-              {error && <p className="form-error" role="alert">{error}</p>}
+              {checkoutError && <p className="form-error" role="alert">{checkoutError}</p>}
 
               <button
                 className="btn-primary full checkout-place-btn"
-                onClick={handlePlaceOrder}
+                onClick={onPlaceOrder}
                 disabled={loading}
               >
                 {loading ? 'Placing Order…' : `Place Order — ₹${total.toLocaleString('en-IN')}`}
               </button>
+              <span className="checkout-mic-hint" style={{ marginTop: '8px', justifyContent: 'center' }}>
+                {listening ? 'Listening… say "confirm" to place your order' : 'Say "confirm" or "cancel"'}
+              </span>
             </div>
           )}
 
@@ -755,7 +452,7 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
               {voiceStatus === 'live' && (
                 <div className="voice-hint-bar" aria-live="polite">
                   <Mic size={14} />
-                  <span>{echoMessage || 'Say your delivery address — Echo will fill it in.'}</span>
+                  <span>{echoMessage || 'Say "checkout" — Echo will guide you through the steps.'}</span>
                 </div>
               )}
 
@@ -767,7 +464,7 @@ export default function CartPage({ cart, user, onUpdateQty, onRemove, onPlaceOrd
                   </button>
                 </div>
               ) : (
-                <button className="btn-primary full checkout-open-btn" onClick={openCheckout}>
+                <button className="btn-primary full checkout-open-btn" onClick={onOpenCheckout}>
                   Proceed to Checkout <ArrowRight size={16} />
                 </button>
               )}

@@ -92,7 +92,7 @@ const CATEGORIES = [
 const FLOWS = {
   register: ['name','email'],
   login:    ['email'],
-  checkout: ['gps_permission', 'address', 'address_confirm', 'payment_method', 'confirm'],  // Complete checkout flow with GPS and address confirmation
+  checkout: ['gps_or_manual', 'building_details', 'address_confirm', 'payment_method', 'place_order'],
 }
 const FLOW_Q = {
   register:{
@@ -103,11 +103,11 @@ const FLOW_Q = {
     email:   'Please say your email address slowly and clearly. For example: john at gmail dot com.',
   },
   checkout:{
-    gps_permission: 'I can fetch your current location using GPS. Can I use your current location as the delivery address? Say "yes" or "no".',
-    address: 'What is your delivery address? Please say your complete address including house number, street, city, and postal code.',
-    address_confirm: 'So your delivery address is: {address}. Is this correct? Say "yes" to confirm or "no" to change it.',
-    payment_method: 'How would you like to pay? Say "Cash on Delivery", "UPI", or "Card".',
-    confirm: 'Let me confirm your order. {summary}. Say "confirm" to place your order, or "cancel" to go back.',
+    gps_or_manual:   'Would you like to use GPS or enter your address manually? Say GPS or manual.',
+    building_details:'Please say your building name, flat number, and nearest landmark.',
+    address_confirm: 'Your address is {address}. Is this correct? Say yes or no.',
+    payment_method:  'How would you like to pay? Say cash on delivery or UPI.',
+    place_order:     'Ready to place your order for {amount} rupees with {payment}? Say confirm or cancel.',
   },
 }
 
@@ -246,10 +246,9 @@ export default function App() {
   })
 
   const nav = useCallback((p) => {
-    // If navigating away from cart while checkout is active, reset checkout state
-    if (p !== 'cart' && checkoutActiveRef.current) {
-      checkoutActiveRef.current = false
-      setCheckoutActive(false)
+    // If navigating away from cart while checkout is active, close the checkout UI
+    if (p !== 'cart' && checkoutOpenRef.current) {
+      closeCheckoutUI()
     }
     setPage(p)
     window.history.pushState(null,'',`#/${p === 'home' ? '' : p}`)
@@ -263,9 +262,8 @@ export default function App() {
       const h = window.location.hash.replace('#/','') || 'home'
       const p = ['register','login','profile','cart','products','categories','orders','assistant'].includes(h) ? h : 'home'
       // Reset checkout if navigating away from cart via browser back
-      if (p !== 'cart' && checkoutActiveRef.current) {
-        checkoutActiveRef.current = false
-        setCheckoutActive(false)
+      if (p !== 'cart' && checkoutOpenRef.current) {
+        closeCheckoutUI()
       }
       setPage(p)
     }
@@ -327,9 +325,19 @@ export default function App() {
   /* voice-collected fields passed to page forms */
   const [voiceFields, setVoiceFields]   = useState({})   /* { name, email, address } */
   const [voiceAddress, setVoiceAddress] = useState('')
-  const [triggerCheckout, setTriggerCheckout] = useState(0)  /* increment to signal CartPage to open checkout */
-  const [checkoutActive, setCheckoutActive] = useState(false) /* true while CartPage checkout is open */
-  const checkoutActiveRef = useRef(false) /* ref version for use inside closures */
+
+  /* ── unified checkout state (driven by App.jsx voice flow) ── */
+  const [checkoutOpen, setCheckoutOpen]     = useState(false) /* true while full-screen checkout UI is open */
+  const checkoutOpenRef = useRef(false)
+  /* checkoutStep: 'gps_or_manual' | 'manual_address' | 'building_details' | 'address_confirm' | 'payment_method' | 'place_order' */
+  const [checkoutStep, setCheckoutStep]     = useState('gps_or_manual')
+  const checkoutStepRef = useRef('gps_or_manual')
+  const [checkoutData, setCheckoutData]     = useState({ streetAddress:'', building:'', fullAddress:'', payment:'cod' })
+  const checkoutDataRef = useRef(checkoutData)
+  const [ordered, setOrdered]               = useState(null)
+  const [checkoutError, setCheckoutError]   = useState('')
+  const [placing, setPlacing]               = useState(false)
+  const searchAbortRef = useRef(null) /* abort controller for in-flight AI searches */
 
   /* refs for use in closures */
   const micTracksRef          = useRef([])   // mic audio tracks — muted while Echo speaks
@@ -349,6 +357,9 @@ export default function App() {
   useEffect(()=>{ pageRef.current = page }, [page])
   useEffect(()=>{ voiceFlowRef.current = voiceFlow },[voiceFlow])
   useEffect(()=>{ flowStepRef.current  = flowStep  },[flowStep])
+  useEffect(()=>{ checkoutOpenRef.current = checkoutOpen },[checkoutOpen])
+  useEffect(()=>{ checkoutStepRef.current = checkoutStep },[checkoutStep])
+  useEffect(()=>{ checkoutDataRef.current = checkoutData },[checkoutData])
   useEffect(()=>{ messagesEndRef.current?.scrollIntoView({behavior:'smooth'}) },[messages])
   /* load products */
   useEffect(()=>{
@@ -535,14 +546,6 @@ export default function App() {
   function speakWithBrowser(text, onEnd) {
     return new Promise((resolve) => {
       if(!text || !text.trim()) {
-        onEnd?.()
-        resolve()
-        return
-      }
-
-      // Silence App.jsx voice completely when checkout is active
-      if (checkoutActiveRef.current) {
-        console.log('🔇 Checkout active — App.jsx speech suppressed')
         onEnd?.()
         resolve()
         return
@@ -924,76 +927,307 @@ export default function App() {
     return d
   }
   
-  /* Helper function to continue checkout flow after geolocation */
-  function continueCheckoutFlow() {
-    const flow = voiceFlowRef.current
-    const nextStep = flowStepRef.current + 1
-    
-    if(nextStep < FLOWS[flow].length) {
-      setFlowStep(nextStep)
-      flowStepRef.current = nextStep
-      flowBlockedRef.current = true
-      
-      const nextField = FLOWS[flow][nextStep]
-      
-      if(flow === 'checkout' && nextField === 'confirm') {
-        // Build order summary
-        const paymentMethod = flowData.current.payment_method || 'cod'
-        const address = flowData.current.address || 'not specified'
-        const cartItems = cartRef.current || []
-        const total = cartItems.reduce((sum, item) => sum + (item.product.price * item.quantity), 0)
-        
-        const paymentDisplay = {
-          'cod': 'Cash on Delivery',
-          'upi': 'UPI',
-          'card': 'Card Payment'
-        }[paymentMethod] || paymentMethod
-        
-        const itemCount = cartItems.reduce((sum, item) => sum + item.quantity, 0)
-        const summary = `You have ${itemCount} item${itemCount > 1 ? 's' : ''} totaling ₹${total}. Payment method: ${paymentDisplay}. Delivery address: ${address}`
-        
-        const question = FLOW_Q[flow][nextField].replace('{summary}', summary)
-        
-        setTimeout(() => {
-          speakWithBrowser(question, () => {
-            flowArmedRef.current = true
-            flowBlockedRef.current = false
-            startListening()
-          })
-          pushAI(question)
-        }, 300)
-      } else {
-        const question = FLOW_Q[flow][nextField]
-        setTimeout(() => {
-          speakWithBrowser(question, () => {
-            flowArmedRef.current = true
-            flowBlockedRef.current = false
-            startListening()
-          })
-          pushAI(question)
-        }, 300)
-      }
-    } else {
-      // All steps complete
-      const collected = { ...flowData.current }
-      const flowName = flow
-      cancelFlow()
-      
-      if(flowName === 'checkout') {
-        const paymentMethod = collected.payment_method || 'cod'
-        const address = collected.address
-        
-        placeOrder(address, paymentMethod)
-          .then(d => {
-            speakWithBrowser(`Your order has been placed successfully! Order number: ${d.order_number}`, () => {
-              startListening()
-            })
-          })
-          .catch(err => {
-            speakWithBrowser(`Order failed: ${err.message}`, () => startListening())
-          })
-      }
+  /* ════════════════════════════════════════
+     UNIFIED CHECKOUT — one voice, one mic
+     All checkout steps are handled here with
+     speakWithBrowser() and the main mic.
+  ════════════════════════════════════════ */
+  const CHECKOUT_STEPS = ['gps_or_manual', 'building_details', 'address_confirm', 'payment_method', 'place_order']
+
+  function updateCheckoutData(patch) {
+    checkoutDataRef.current = { ...checkoutDataRef.current, ...patch }
+    setCheckoutData(checkoutDataRef.current)
+  }
+
+  function setCheckoutStepTo(step) {
+    checkoutStepRef.current = step
+    setCheckoutStep(step)
+  }
+
+  function paymentLabel(method) {
+    return method === 'upi' ? 'UPI' : 'Cash on Delivery'
+  }
+
+  /* Ask a checkout question with the SAME voice used everywhere else,
+     then arm the flow and restart the MAIN mic. */
+  function askCheckoutQuestion(question) {
+    flowBlockedRef.current = true
+    flowArmedRef.current = false
+    pushAI(question)
+    setTimeout(() => {
+      speakWithBrowser(question, () => {
+        flowBlockedRef.current = false
+        flowArmedRef.current = true
+        console.log('✅ Checkout flow armed — main mic starting')
+        startListening()
+      })
+    }, 250)
+  }
+
+  function closeCheckoutUI() {
+    checkoutOpenRef.current = false
+    setCheckoutOpen(false)
+    cancelFlow()
+    setOrdered(null)
+    setCheckoutError('')
+  }
+
+  /* ── Step 1a: GPS ── */
+  function runCheckoutGPS() {
+    if (!('geolocation' in navigator)) {
+      setCheckoutError('Location services are not available. Please enter your address manually.')
+      setCheckoutStepTo('gps_or_manual')
+      askCheckoutQuestion('Location services are not available. Please say manual to enter your address manually.')
+      return
     }
+    setCheckoutError('')
+    flowBlockedRef.current = true
+    flowArmedRef.current = false
+    stopVoice()
+    const msg = 'Getting your current location. Please wait.'
+    pushAI(msg)
+    speakWithBrowser(msg)
+    navigator.geolocation.getCurrentPosition(
+      async (position) => {
+        const { latitude, longitude } = position.coords
+        console.log('📍 Checkout GPS:', latitude, longitude)
+        try {
+          const address = await fetchEnglishDeliveryAddress(latitude, longitude)
+          console.log('🏠 Checkout address:', address)
+          updateCheckoutData({ streetAddress: address, mode: 'gps' })
+          setCheckoutStepTo('building_details')
+          askCheckoutQuestion(`Got your location: ${address}. Now please say your building name, flat number, and nearest landmark.`)
+        } catch (err) {
+          console.error('Reverse geocoding failed:', err)
+          setCheckoutError('Could not convert your location. Please enter your address manually.')
+          setCheckoutStepTo('gps_or_manual')
+          askCheckoutQuestion('Sorry, I could not convert your location into an address. Say manual to enter your address manually, or GPS to try again.')
+        }
+      },
+      (error) => {
+        console.error('Geolocation error:', error)
+        setCheckoutError('Could not access your location. Please enter your address manually.')
+        setCheckoutStepTo('gps_or_manual')
+        askCheckoutQuestion('Sorry, I could not access your location. Say manual to enter your address manually, or GPS to try again.')
+      }
+    )
+  }
+
+  /* ── Step 1b: manual address ── */
+  function goCheckoutManual() {
+    setCheckoutError('')
+    setCheckoutStepTo('manual_address')
+    askCheckoutQuestion('Please say your street address, or type it below and press Continue.')
+  }
+
+  /* Street address captured (spoken or typed) → building details */
+  function acceptStreetAddress(address) {
+    const addr = (address || '').trim()
+    if (!addr || addr.length < 5) {
+      setCheckoutError('Please say or type your street address first.')
+      askCheckoutQuestion('Your street address is too short. Please say your complete street address, including house number, street, city, and postal code.')
+      return false
+    }
+    setCheckoutError('')
+    updateCheckoutData({ streetAddress: addr, mode: 'manual' })
+    setCheckoutStepTo('building_details')
+    askCheckoutQuestion('Got it. Now please say your building name, flat number, and nearest landmark.')
+    return true
+  }
+
+  /* Building details captured (spoken or typed) → address confirm */
+  function acceptBuildingDetails(details) {
+    const bld = (details || '').trim()
+    if (!bld || bld.length < 3) {
+      setCheckoutError('Please add your building name, flat number, or landmark.')
+      askCheckoutQuestion('Please say your building name, flat number, and nearest landmark.')
+      return false
+    }
+    setCheckoutError('')
+    const street = checkoutDataRef.current.streetAddress
+    const full = street ? `${street} — ${bld}` : bld
+    updateCheckoutData({ building: bld, fullAddress: full })
+    setCheckoutStepTo('address_confirm')
+    askCheckoutQuestion(`Your delivery address is: ${full}. Is this correct? Say yes or no.`)
+    return true
+  }
+
+  /* Address confirmed → payment */
+  function acceptAddressConfirm() {
+    setCheckoutError('')
+    setCheckoutStepTo('payment_method')
+    askCheckoutQuestion('How would you like to pay? Say cash on delivery or UPI.')
+  }
+
+  /* Payment selected (voice, radio or default) → final confirm */
+  function acceptPaymentMethod(method) {
+    const normalized = method === 'upi' ? 'upi' : 'cod'
+    setCheckoutError('')
+    updateCheckoutData({ payment: normalized })
+    setCheckoutStepTo('place_order')
+    const cartItems = cartRef.current || []
+    const total = cartItems.reduce((sum, item) => sum + (item.product.price * item.quantity), 0)
+    const question = FLOW_Q.checkout.place_order
+      .replace('{amount}', total.toLocaleString('en-IN'))
+      .replace('{payment}', paymentLabel(normalized))
+    askCheckoutQuestion(question)
+  }
+
+  /* ── Place the order (voice confirm or button) ── */
+  async function submitCheckoutOrder() {
+    if (flowSubmittedRef.current) return
+    flowSubmittedRef.current = true
+    setCheckoutError('')
+    setPlacing(true)
+    const { fullAddress, payment } = checkoutDataRef.current
+    try {
+      const result = await placeOrder(fullAddress, payment)
+      console.log('✅ Order placed:', result.order_number)
+      setOrdered(result)
+      setVoiceFlow(null); setFlowStep(0)
+      voiceFlowRef.current = null; flowStepRef.current = 0
+      flowArmedRef.current = false; flowBlockedRef.current = false
+      setPlacing(false)
+      flowSubmittedRef.current = false
+      // CartPage shows the success screen; speech comes from placeOrder()
+      startListening()
+    } catch (err) {
+      console.error('Order failed:', err)
+      setPlacing(false)
+      flowSubmittedRef.current = false
+      setCheckoutError(err.message || 'Failed to place order. Please try again.')
+      askCheckoutQuestion(`Sorry, the order failed. ${err.message || ''} Say confirm to try again, or cancel to go back to your cart.`)
+    }
+  }
+
+  /* ── Cancel checkout (voice or button) ── */
+  function cancelCheckout() {
+    cancelFlow()
+    closeCheckoutUI()
+    nav('cart')
+    speakWithBrowser('Checkout cancelled. You are back at your cart.', () => startListening())
+    pushAI('Checkout cancelled.')
+  }
+
+  /* ── Back one step (button fallback — same flow, same voice) ── */
+  function checkoutStepBack() {
+    const step = checkoutStepRef.current
+    const total = (cartRef.current || []).reduce((sum, item) => sum + (item.product.price * item.quantity), 0)
+    const prev = {
+      manual_address:   'gps_or_manual',
+      building_details: checkoutDataRef.current.mode === 'manual' ? 'manual_address' : 'gps_or_manual',
+      address_confirm: 'building_details',
+      payment_method:  'address_confirm',
+      place_order:     'payment_method',
+    }[step]
+    if (!prev) return
+    setCheckoutStepTo(prev)
+    const questions = {
+      gps_or_manual:    FLOW_Q.checkout.gps_or_manual,
+      manual_address:   'Please say your street address, or type it below and press Continue.',
+      building_details: 'Please say your building name, flat number, and nearest landmark.',
+      address_confirm:  `Your delivery address is: ${checkoutDataRef.current.fullAddress}. Is this correct? Say yes or no.`,
+      payment_method:   FLOW_Q.checkout.payment_method,
+      place_order:      FLOW_Q.checkout.place_order
+        .replace('{amount}', total.toLocaleString('en-IN'))
+        .replace('{payment}', paymentLabel(checkoutDataRef.current.payment)),
+    }
+    askCheckoutQuestion(questions[prev])
+  }
+
+  /* ── Voice answer router for the checkout flow (called from handleInput) ── */
+  function processCheckoutAnswer(text) {
+    const step = checkoutStepRef.current
+    const lower = text.toLowerCase().trim()
+    console.log('🛒 Checkout answer:', { step, text })
+
+    if (flowBlockedRef.current) {
+      console.log('⚠️ Checkout blocked (Echo speaking) - ignoring input')
+      return false
+    }
+    if (!flowArmedRef.current) {
+      console.log('⚠️ Checkout not armed - ignoring input')
+      return false
+    }
+
+    const isContinue = /^(?:continue|next|proceed|done|confirm that|okay|ok)\b/i.test(lower)
+
+    if (step === 'gps_or_manual') {
+      if (/\b(gps|yes|location|current location|detect|automatic|use gps)\b/i.test(lower)) {
+        runCheckoutGPS()
+      } else if (/\b(manual|manually|no|type|enter|myself)\b/i.test(lower)) {
+        goCheckoutManual()
+      } else {
+        askCheckoutQuestion('Sorry, I did not understand. Would you like to use GPS or enter your address manually? Say GPS or manual.')
+      }
+      return true
+    }
+
+    if (step === 'manual_address') {
+      if (isContinue && checkoutDataRef.current.manualDraft) {
+        acceptStreetAddress(checkoutDataRef.current.manualDraft)
+      } else if (isContinue) {
+        askCheckoutQuestion('Please say or type your street address before continuing.')
+      } else {
+        updateCheckoutData({ manualDraft: text })
+        acceptStreetAddress(text)
+      }
+      return true
+    }
+
+    if (step === 'building_details') {
+      if (isContinue && checkoutDataRef.current.building) {
+        // already have details (typed) — just move on
+        acceptBuildingDetails(checkoutDataRef.current.building)
+      } else if (isContinue) {
+        askCheckoutQuestion('Please say your building name, flat number, and nearest landmark first.')
+      } else {
+        acceptBuildingDetails(text)
+      }
+      return true
+    }
+
+    if (step === 'address_confirm') {
+      if (/\b(yes|correct|right|ok|okay|confirm|yeah|yep|that's right|thats right)\b/i.test(lower)) {
+        acceptAddressConfirm()
+      } else if (/\b(no|nope|wrong|incorrect|change|edit|different)\b/i.test(lower)) {
+        setCheckoutError('')
+        setCheckoutStepTo('building_details')
+        askCheckoutQuestion('Okay. Please say your building name, flat number, and nearest landmark again.')
+      } else {
+        askCheckoutQuestion('Is this address correct? Please say yes or no.')
+      }
+      return true
+    }
+
+    if (step === 'payment_method') {
+      if (/\b(upi|gpay|google pay|phonepe|phone pay|paytm|online)\b/i.test(lower)) {
+        acceptPaymentMethod('upi')
+      } else if (/\b(cash|cod|on delivery|pay on delivery|cash on delivery)\b/i.test(lower)) {
+        acceptPaymentMethod('cod')
+      } else if (isContinue) {
+        acceptPaymentMethod(checkoutDataRef.current.payment || 'cod')
+      } else {
+        askCheckoutQuestion('Sorry, I did not understand. How would you like to pay? Say cash on delivery or UPI.')
+      }
+      return true
+    }
+
+    if (step === 'place_order') {
+      if (/\b(confirm|yes|place|place order|place it|go ahead|proceed|buy)\b/i.test(lower)) {
+        submitCheckoutOrder()
+      } else if (/\b(cancel|no|stop|abort|back)\b/i.test(lower)) {
+        cancelCheckout()
+      } else {
+        const total = (cartRef.current || []).reduce((sum, item) => sum + (item.product.price * item.quantity), 0)
+        askCheckoutQuestion(FLOW_Q.checkout.place_order
+          .replace('{amount}', total.toLocaleString('en-IN'))
+          .replace('{payment}', paymentLabel(checkoutDataRef.current.payment)))
+      }
+      return true
+    }
+
+    return false
   }
 
   /* ── voice flow refs ── */
@@ -1015,17 +1249,30 @@ export default function App() {
     if(flowSubmittedRef.current) return // prevent double-start
     flowData.current={}; flowSubmittedRef.current=false
 
-    // Always signal CartPage to open full-screen checkout UI
     if(name==='checkout') {
+      // Unified checkout: same FLOWS pattern, same voice, same main mic.
       nav('cart')
-      // Stop App.jsx voice completely — CartPage handles everything during checkout
-      window.speechSynthesis.cancel()
-      if(recognitionRef.current) { recognitionRef.current.stop(); recognitionRef.current = null }
-      setListening(false); setVoiceStatus('idle')
-      checkoutActiveRef.current = true
-      setCheckoutActive(true)
-      setTimeout(() => setTriggerCheckout(n => n + 1), 150)
-      return  // CartPage handles the full checkout flow
+      setOrdered(null)
+      setCheckoutError('')
+      setPlacing(false)
+      updateCheckoutData({ streetAddress:'', building:'', fullAddress:'', payment:'cod', mode:null, manualDraft:'' })
+      setCheckoutStepTo('gps_or_manual')
+      setVoiceFlow('checkout'); setFlowStep(0)
+      voiceFlowRef.current='checkout'; flowStepRef.current=0
+      flowArmedRef.current=true; flowBlockedRef.current=true
+      checkoutOpenRef.current = true
+      setCheckoutOpen(true)
+      pushAI('Starting checkout.')
+      setTimeout(() => {
+        speakWithBrowser(FLOW_Q.checkout.gps_or_manual, () => {
+          flowBlockedRef.current = false
+          flowArmedRef.current = true
+          console.log('✅ Checkout flow armed — main mic starting')
+          startListening()
+        })
+        pushAI(FLOW_Q.checkout.gps_or_manual)
+      }, 400)
+      return
     }
 
     setVoiceFlow(name); setFlowStep(0)
@@ -1119,7 +1366,7 @@ export default function App() {
           helpMessage = `You are providing your delivery address. Please say your complete address including house number, street, city, and postal code. Say "cancel" to go back.`
         } else if (checkoutStep === 'payment_method') {
           helpMessage = `You are selecting a payment method. Say "Cash on Delivery", "UPI", or "Card". Say "cancel" to go back.`
-        } else if (checkoutStep === 'confirm') {
+        } else if (checkoutStep === 'place_order') {
           helpMessage = `This is the final step. Review your order details and say "confirm" to place the order, or "cancel" to go back.`
         }
       }
@@ -1518,7 +1765,7 @@ export default function App() {
     }
     
     // Handle confirmation step
-    if(field === 'confirm') {
+    if(field === 'place_order') {
       const isConfirmed = /\b(yes|confirm|ok|proceed|place|buy|sure|correct|right)\b/i.test(value)
       const isCancelled = /\b(no|cancel|stop|back|don't|do\s+not)\b/i.test(value)
       
@@ -1556,7 +1803,7 @@ export default function App() {
       const nextField = FLOWS[flow][nextStep]
       
       // Special handling for checkout confirmation step
-      if(flow === 'checkout' && nextField === 'confirm') {
+      if(flow === 'checkout' && nextField === 'place_order') {
         // Build order summary
         const paymentMethod = flowData.current.payment_method || 'not specified'
         const address = flowData.current.address || 'not specified'
@@ -1690,34 +1937,41 @@ export default function App() {
   function handleInput(text) {
     if(!text.trim()) return
 
-    // Block ALL voice processing while CartPage checkout is active
-    if(checkoutActiveRef.current) {
-      console.log('🛑 Checkout active — App.jsx ignoring voice input:', text)
+    const norm = text.toLowerCase().trim()
+
+    // During the unified checkout flow, cancel/exit goes back to the cart
+    if(voiceFlowRef.current === 'checkout' && /^(?:cancel|stop|exit|quit|never\s?mind)\b/i.test(norm)) {
+      cancelCheckout()
       return
     }
-    
+    if(voiceFlowRef.current === 'checkout' && /^(?:back|go\s+back|take\s+me\s+back|go\s+home|home)\b/i.test(norm)) {
+      cancelCheckout()
+      return
+    }
+
     console.log('🎤 Voice input received:', text)
-    
-    const norm = text.toLowerCase().trim()
 
     // ═══════════════════════════════════════════════════════════════════
     // PRIORITY 1: CRITICAL CONTROLS (Can't be overridden)
     // ═══════════════════════════════════════════════════════════════════
     
     // ── Cancel / go-back / go-home / stop ──
-    if(/\b(back|go back|take me back|return|home|go home|home page|back to home|back to main|main page|start page)\b/i.test(norm)) {
-      cancelFlow(); nav('home')
-      const backMsg = 'You are now on the home page.'
-      pushAI(backMsg)
-      speakWithBrowser(backMsg, () => startListening())
-      return
-    }
-    if(/\b(cancel|stop|never\s?mind|exit|quit)\b/i.test(norm) && voiceFlowRef.current) {
-      cancelFlow(); nav('home')
-      const cancelMsg = 'Cancelled. You are back on the home page.'
-      pushAI(cancelMsg)
-      speakWithBrowser(cancelMsg, () => startListening())
-      return
+    // (skipped during checkout — spoken answers may contain these words)
+    if(voiceFlowRef.current !== 'checkout') {
+      if(/\b(back|go back|take me back|return|home|go home|home page|back to home|back to main|main page|start page)\b/i.test(norm)) {
+        cancelFlow(); nav('home')
+        const backMsg = 'You are now on the home page.'
+        pushAI(backMsg)
+        speakWithBrowser(backMsg, () => startListening())
+        return
+      }
+      if(/\b(cancel|stop|never\s?mind|exit|quit)\b/i.test(norm) && voiceFlowRef.current) {
+        cancelFlow(); nav('home')
+        const cancelMsg = 'Cancelled. You are back on the home page.'
+        pushAI(cancelMsg)
+        speakWithBrowser(cancelMsg, () => startListening())
+        return
+      }
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -1926,7 +2180,7 @@ export default function App() {
     // More flexible checkout command matching
     // ✅ FIX 3: Ensure checkout command is detected and responds properly
     const isCheckoutCommand = /\b(checkout|place\s+(?:my\s+)?order|complete\s+(?:my\s+)?(?:order|purchase)|proceed\s+to\s+checkout|pay|proceed\s+to\s+payment|payment|ready\s+to\s+checkout|want\s+to\s+checkout|i\s+want\s+to\s+buy|buy\s+(?:now|this)|suck\s+out|check\s+out|cheque\s+out)\b/i.test(norm)
-    if(isCheckoutCommand) {
+    if(isCheckoutCommand && voiceFlowRef.current !== 'checkout') {
       console.log('✅ Explicit checkout command detected:', norm)
       console.log('🛒 Cart count:', cartCountRef.current, 'User logged in:', !!userRef.current, 'Current page:', pageRef.current)
       
@@ -1940,19 +2194,10 @@ export default function App() {
         return 
       }
       
-      // Start checkout flow - immediate response without blocking
-      console.log('🚀 Starting checkout flow...')
-      
-      // Navigate to cart and trigger CartPage full-screen checkout
-      nav('cart')
-      pushAI('Starting checkout...')
-      // Stop App.jsx voice completely — CartPage handles everything during checkout
-      window.speechSynthesis.cancel()
-      if(recognitionRef.current) { recognitionRef.current.stop(); recognitionRef.current = null }
-      setListening(false); setVoiceStatus('idle')
-      checkoutActiveRef.current = true
-      setCheckoutActive(true)
-      setTimeout(() => setTriggerCheckout(n => n + 1), 150)
+      // ✅ UNIFIED: start the checkout flow — same FLOWS pattern, same
+      // speakWithBrowser() voice and same main mic as login/register.
+      console.log('🚀 Starting unified checkout flow...')
+      startFlow('checkout')
       return
     }
 
@@ -2013,6 +2258,19 @@ export default function App() {
     // ═══════════════════════════════════════════════════════════════════
     
     if(voiceFlowRef.current) {
+      // ✅ UNIFIED CHECKOUT: every answer goes through the checkout step
+      // machine (same main mic, same speakWithBrowser voice as login).
+      if(voiceFlowRef.current === 'checkout') {
+        if(flowArmedRef.current && !flowBlockedRef.current) {
+          pushUser(text)
+          const handled = processCheckoutAnswer(text)
+          console.log('🛒 processCheckoutAnswer result:', handled)
+        } else {
+          console.log('⏸️ Checkout not armed - ignoring user input:', text.substring(0, 50))
+        }
+        return
+      }
+
       // ALWAYS allow escape from flow
       if(/\b(back|go back|take me back|return|home|go home|cancel|stop|exit)\b/i.test(norm)) {
         cancelFlow(); nav('home')
@@ -2083,16 +2341,14 @@ export default function App() {
 
 
   async function doSearch(text) {
-    // Block AI search/speech completely while checkout is active
-    if (checkoutActiveRef.current) {
-      console.log('🔇 Checkout active — doSearch suppressed')
-      return
-    }
-
     // Add typing indicator message
     const typingId = Date.now()
     setMessages(m => [...m, { from: 'ai', text: '...', id: typingId, typing: true }])
     
+    // Create abort controller for this search
+    const abortController = new AbortController()
+    searchAbortRef.current = abortController
+
     try {
       const userQuery = userRef.current?.id ? `?user_id=${encodeURIComponent(userRef.current.id)}` : ''
       const apiUrl = `${API}/api/assistant/stream${userQuery}`
@@ -2108,6 +2364,7 @@ export default function App() {
           conversation_id: userRef.current?.id || undefined,
           current_page: pageRef.current || 'home'
         }),
+        signal: abortController.signal,
       })
 
       console.log('✅ Response received:', response.status, response.ok)
@@ -2135,8 +2392,8 @@ export default function App() {
         const { done, value } = await reader.read()
         if (done) break
 
-        // Stop streaming if checkout became active mid-stream
-        if (checkoutActiveRef.current) {
+        // Stop streaming if the unified checkout flow started mid-stream
+        if (voiceFlowRef.current === 'checkout') {
           console.log('🔇 Checkout active — stopping SSE stream mid-read')
           reader.cancel().catch(() => {})
           // Finalize the partial message rather than removing it
@@ -2560,7 +2817,7 @@ export default function App() {
 
   function toggleListening() {
     console.log('🎤 Mic button clicked! Current state:', { listening, voiceStatus })
-    
+
     if(voiceStatus==='connecting') {
       console.log('⚠️ Still connecting, please wait...')
       return
@@ -2837,7 +3094,7 @@ export default function App() {
       checkout: {
         payment_method: 'Payment',
         address: 'Address',
-        confirm: 'Confirm'
+        place_order: 'Place Order'
       }
     }
     
@@ -3451,8 +3708,8 @@ export default function App() {
     <div className={`app-shell page-${page}${user ? ' has-user' : ' has-guest'}`}>
       <a className="skip-link" href="#top">Skip to main content</a>
       <Header/>
-      {!['home', 'register', 'login'].includes(page) && !checkoutActive && <CompanionBar/>}
-      {!checkoutActive && <FlowBar/>}
+      {!['home', 'register', 'login'].includes(page) && !checkoutOpen && <CompanionBar/>}
+      {!checkoutOpen && <FlowBar/>}
 
       {page==='home'     && <HomePage/>}
       {page==='products' && (
@@ -3530,16 +3787,37 @@ export default function App() {
           user={user}
           onUpdateQty={updateQuantity}
           onRemove={removeFromCart}
-          onPlaceOrder={placeOrder}
           onNavigate={nav}
           voiceStatus={voiceStatus}
           echoMessage={lastEchoMsg}
-          voiceAddress={voiceAddress}
-          triggerCheckout={triggerCheckout}
-          onCheckoutClose={() => {
-            checkoutActiveRef.current = false
-            setCheckoutActive(false)
+          listening={listening}
+          /* unified checkout state — owned by the App.jsx FLOWS system */
+          checkoutOpen={checkoutOpen}
+          checkoutStep={checkoutStep}
+          streetAddress={checkoutData.streetAddress}
+          buildingDetails={checkoutData.building}
+          fullAddress={checkoutData.fullAddress}
+          paymentMethod={checkoutData.payment}
+          ordered={ordered}
+          placing={placing}
+          checkoutError={checkoutError}
+          /* click/type fallbacks — all run the SAME App.jsx flow steps */
+          onOpenCheckout={() => startFlow('checkout')}
+          onGPSChoice={runCheckoutGPS}
+          onManualChoice={goCheckoutManual}
+          onManualNext={acceptStreetAddress}
+          onBuildingNext={acceptBuildingDetails}
+          onConfirmYes={acceptAddressConfirm}
+          onConfirmNo={() => {
+            setCheckoutError('')
+            setCheckoutStepTo('building_details')
+            askCheckoutQuestion('Okay. Please say your building name, flat number, and nearest landmark again.')
           }}
+          onPaymentSelect={acceptPaymentMethod}
+          onPlaceOrder={submitCheckoutOrder}
+          onStepBack={checkoutStepBack}
+          onCheckoutCancel={cancelCheckout}
+          onCheckoutClose={() => { closeCheckoutUI(); startListening() }}
         />
       )}
 
